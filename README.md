@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/basaltdeck.ico" width="112" alt="BasaltDeck">
+  <img src="docs/logo.png" width="112" alt="BasaltDeck">
 </p>
 
 <h1 align="center">BasaltDeck</h1>
