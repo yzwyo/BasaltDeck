@@ -17,10 +17,13 @@ Release 的 `portable-win64` 附件额外包含下列运行时；`launcher-only`
 | regex | Apache-2.0 | 引擎 `.venv` 依赖 |
 | tqdm 4.70.1 | MPL-2.0 / MIT | 引擎 `.venv` 依赖 |
 | colorama 0.4.6 | BSD-3-Clause | 引擎 `.venv` 依赖 |
-| CustomTkinter 5.2.2 | MIT | 启动器 GUI |
-| darkdetect | BSD-3-Clause | CustomTkinter 依赖 |
+| CustomTkinter 5.2.2 | MIT（© 2023 Tom Schimansky） | 启动器 GUI |
+| darkdetect 0.8.0 | BSD-3-Clause（© 2019 Alberto Sottile） | CustomTkinter 依赖 |
 | packaging | Apache-2.0 / BSD-2-Clause | 版本解析 |
-| PyInstaller | GPL-2.0-with-exception | 打包工具；例外允许分发打包产物 |
+| PyInstaller 6.22.3 | GPL-2.0-with-exception | 打包工具；例外允许分发打包产物 |
+
+> 上述组件、Basalt 引擎与 Python 的许可全文见 [`licenses/`](licenses/)。
+> `portable-win64` 附件已包含 `licenses/` 目录；`launcher-only` / 源码包同样包含。
 
 ## NVIDIA CUDA 运行库
 
