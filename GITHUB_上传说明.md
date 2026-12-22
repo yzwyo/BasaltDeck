@@ -49,7 +49,7 @@ git push -u origin main
 |---|---:|---|
 | `BasaltDeck-1.4.0-portable-win64.zip` | 525 MiB | `4416ed65082e68f52a5325af6491d84a1e4ad4ce0074e867d0b419eb28ce841d` |
 | `BasaltDeck-1.4.0-launcher-only.zip` | 11.6 MiB | `854c9395055832d0b666c7d5f6d54a38ab9e2ed24d2a68f8876a5a9546c157d5` |
-| `basalt-deck-v1.4.0-source.zip` | 107 KB | `c152081f6237fc51de86942f4ca5897451500db7ebb339ccfee3305bb7143943` |
+| `basalt-deck-v1.4.0-source.zip` | 109,326 B | `afbf4957e8f14df4bfd2f0464e2e181c726fbf0e7e1aa1dc097d4dce48b016d6` |
 | `SHA256SUMS.txt` | 299 B | 三个 zip 的校验值汇总 |
 
 （如重新生成了某个 zip，请同步重新计算 `SHA256SUMS.txt` 并更新上表。）
