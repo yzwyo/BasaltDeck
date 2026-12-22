@@ -1,0 +1,13 @@
+/run/
+/settings.json
+/profiles.json
+/models/
+/Basalt/
+/build/
+/dist/
+/*.exe
+/*.zip
+__pycache__/
+*.pyc
+*.pyo
+*.spec.bak

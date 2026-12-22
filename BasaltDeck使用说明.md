@@ -1,0 +1,186 @@
+# BasaltDeck 使用说明
+
+给 Basalt 用的模型启动管理器。双击 `BasaltDeck.exe` 即用，配置/状态都存在本目录（便携）。
+
+- 版本：v1.4.0 · 签名 yzwyo（适配 Basalt 0.8.0 ~ 0.10.0）
+- 打包：PyInstaller 单文件，12 MB，无需安装 Python
+- 依赖：引擎与 CUDA 13 运行时都能在「部署环境」页**一键下载安装**，不依赖系统里装没装 CUDA
+- v1.4.0 更新（模型下载页 + 预设补全，按 Basalt v0.10.0 `docs/models` 与各仓库实际文件核对）：
+  - **仓库框可自由输入**（任意 HF 仓库 `owner/name`），右侧加「**仓库 ▾**」下拉：STQ 社区量化 / 官方 Qwen4 / 社区去审 SC117（abliterated）/ 社区微调 Swift / 其余 10 个官方模型仓库
+  - **下载源自动回退**：当前源没有这个仓库或读取失败时（如 ModelScope 查不到这些仓库）自动按顺序尝试下一源（hf-mirror / Hugging Face 官方），成功后把下载源写回设置
+  - **预设补全到 23 项**：STQ v3 五档（4.000/3.000/2.750/2.500/2.000）、Qwen4 官方 NVFP4/MXFP8、Swift NVFP4/MXFP8、**SC117 社区去审 abliterated NVFP4/MXFP8**、以及 Qwen3.8-Flash-Next、DeepSeek-V4.1-Flash-1017、Qwen3.8-27B、Qwen3.6-35B-A3B、Hy4-flash、Inkling 2 Mini、ERNIE-5.5-Flash、Gemma 4（26B-A4B/31B/12B）、Mistral 5 Nano、Muse Glimmer 1.5；每个预设带文件名提示，刷新文件列表后自动选中对应文件
+  - 说明：GLM-5.3-Flash 官方没有发布 `.basalt` pack（需用 Unsloth GGUF 自行 convert），所以不在列表里；Gemma 4 / STQ 仓库里的其它量化档仍可在「仓库文件」列表里手动选
+- v1.2.0 更新：137 个官方参数全部入表（9 组分类）；每个中文名下方加小字官方参数名；开关类用开关控件；高级参数延迟创建 + 网卡探测改后台，启动更快；新增 `fit-max-tokens`（超限自动压缩输出）；校验/提示逐条对照官方文档复核
+- v1.3.0 更新（适配 Basalt 0.8.0）：
+  - 参数表扩到 144 项；`kv-pool` 从开关改为「auto/on/full/token 数字」（0.8.0 移除了 off/false）；`kv` 去掉 `q4_0`；`drafter` 加回 `dmtp`；`prefill` 支持 65536；新增 `web-host / web-port / max-loaded-models / max-queue / queue-timeout / thinking-temperature / media-cache`；`script-filter` 加 `ban-latin`
+  - 引擎更新改为**按版本装到独立目录**（如 `Basalt\basalt-v0.8.0-windows-x64`），旧版保留可回退；修复旧版把 0.8.0 解压成旧目录子文件夹、实际没切过去的 bug
+  - 更新引擎时若新包没有 `.venv`，自动用旧引擎 venv 的依赖新建（或 `uv sync --locked`）；0.8.0 起 `serve` 需要 cuBLAS 两个 DLL（`cublas64_13.dll` / `cublasLt64_13.dll`），cudart 不再必需
+
+---
+
+## 一、路径约定（相对启动器目录）
+
+所有路径都写**相对启动器所在目录**，搬整个文件夹、换盘符都不用改：
+
+| 设置项 | 默认写法 | 解析到 |
+|---|---|---|
+| 引擎目录 | `engine` | `<启动器目录>\engine\bin\basalt.exe` |
+| CUDA DLL 目录 | `cuda` | `<启动器目录>\cuda\*.dll` |
+| 模型根目录 | `models` | `<启动器目录>\models\*.basalt` |
+
+- 也允许 `..\models`、`Basalt\xxx` 这种写法。本机 2026-12-16 升级后的实际写法：`Basalt\basalt-v0.8.0-windows-x64`、`Basalt\cuda13\bin`、`models`（0.7.3 保留在同一层，可回退）。
+  **注意**：相对路径是相对**启动器所在目录**，不是相对旧位置——把引擎/models 换到别的层级后，这三条要跟着改（改错不会静默：启动前校验会红字拦住）。便携包当前写法：`Basalt\basalt-v0.10.0-windows-x64`、`Basalt\cuda13\bin`、`models`。
+- 填绝对路径仍然可用（跨盘时没法相对，会原样保留）。
+- 旧版本存的绝对路径在启动时自动转成相对写法。
+- 模型文件若在「模型根目录」下，配置里只存文件名。
+
+---
+
+## 二、打开与启停
+
+**启动**：双击 `BasaltDeck.exe` → 底部"▶ 启动"。启动器会自动：
+
+1. 校验路径与参数（有问题红字提示，不静默失败）；
+2. 生成运行配置到 `run\<配置名>.json`（不动你手写的 `basalt_config.json`）；
+3. 端口被占自动顺延（8080 → 8081 → …），日志里会写明；
+4. 拉起 `basalt.exe serve`，日志实时滚在底部。
+
+**停止**：点"■ 停止"（推荐）—— 先 `POST /v1/unload` 释放显存，再优雅结束进程，最后确认端口已释放。
+**强制结束**：进程卡住时用，跳过 unload 直接结束进程树。
+
+**关掉启动器 ≠ 停服务**：关窗口时若服务在跑，会问你「只关界面 / 连服务一起停」。
+**接管**：下次打开启动器会自动发现还在跑的服务，状态显示「运行中 · 端口 8080（已接管）」并续读日志。
+
+底部状态栏还会显示 GPU 显存占用，以及最近一次请求的真实吞吐（`/v1/status` 的 `last_timings`，比等日志刷新快）。
+
+---
+
+## 三、五个页签
+
+**1. 模型与地址**
+- 引擎目录 / CUDA DLL 目录 / 模型根目录（相对写法，见上）
+- 模型 `.basalt`、API 别名（客户端里的 model 名）、API Key（只走命令行，不写进配置）
+- 「导入现有配置…」：读一份 `basalt_config.json`（支持 `//` 注释）→ 变成一份配置；未识别的键原样保留
+- 「打开控制台」＝浏览器打开 `http://127.0.0.1:<端口>/`
+
+**2. 部署环境**（新增）
+- **一键部署**：先取 GitHub 发布列表 → 装引擎 → 装 CUDA 13 运行时，全程进度条 + 日志
+- **引擎**：读 `api.github.com/repos/jesdga95/basalt/releases`，选版本（默认最新），下载 `basalt-*-windows-x64.zip`。
+  每份发布自带 sha256，装完逐位校验；解压后自动识别单层目录，保证 `<引擎目录>\bin\basalt.exe` 就位。
+- **CUDA 13 运行时**：从清华 PyPI 镜像取 `nvidia-cuda-runtime` / `nvidia-cublas` 的 win_amd64 轮子（优先 13.0.x），
+  只把 `cudart64_13.dll`、`cublas64_13.dll`、`cublasLt64_13.dll` 抽到 CUDA 目录，不动系统安装、不需要管理员。
+- **线路自动择优**：GitHub 资产直连经常「能连上但几乎不动」。启动器会先对直连 / `ghfast.top` / `gh-proxy.com`
+  各实测 1 MiB 速度，再用最快的线路多连接下载，失败自动换下一条（实测直连 38 KB/s、ghfast 129 KB/s → 选 ghfast）。
+- 路径状态实时显示：`✓ 已安装（0.7.3）`、`✓ 已有 4 个 CUDA 13 DLL`。
+
+**3. 运行参数**（常用 13 项 + 高级 131 项，共 144 项，覆盖 Basalt 0.8.0 官方配置参考）
+- 常用：显卡编号、上下文长度、KV 量化、KV 常驻层、并发槽位、专家缓存、n-gram 表读取、投机窗口、草稿器、端口、监听地址、API Key、视觉
+- 每个中文名下方的小字是**官方参数名（配置键）**；悬停显示「官方默认：…」与说明；开关类用开关控件
+- 右上「高级参数」开关展开 9 组分类（显存与多卡 12 · 上下文与 KV 15 · 专家缓存与内存 16 · 草稿/预填充/投机 11 · 服务接口与开关 31 · 对话缓存 16 · 采样与思考 25 · 视觉与多模态 7 · 实验与模型专用 11）；高级控件延迟到窗口显示后才创建，不拖慢启动
+- 0.8.0 语义变化：`KV 池下限 kv-pool` 现在是 auto/on（随对话伸缩，默认不写）/ full（每槽按整个上下文预分配）/ token 数字（如 262144、300k、1M），填 off/false 会启动失败；`kv` 的 Qwen4 选项不含 `q4_0`（0.8.0 已移除）；`草稿器 drafter` 有 auto/dmtp/dflash2/mtp，单卡默认 dflash2（pack 带 dmtp 段时为 dmtp）
+- 官方文档里的「Flash-Next」指 `qwen4exp` 引擎，同样运行 Qwen4——标「Flash-Next」的参数对 Qwen4 同样适用；仅 DeepSeek / Inkling 的专用项归在「实验与模型专用」
+- **留空/`auto` 就不写进配置**，交给引擎按机器自己定；每个输入框的灰字就是官方默认
+- 「官方默认」按钮：整份参数回到引擎默认（上下文仍保留当前值，避免掉到 8192）
+- 顶部显存估算按本机实测外推（nvfp4 + 131072 = 1.0 GiB KV，权重 13.2 GiB），只是参考值
+- 「校验」会提示（按官方文档口径 + 本机实测）：
+  - 路径不存在；`0.0.0.0` 监听却没设 API Key；显存/内存估算过满
+  - 多卡没填多卡模式 / 单卡却填了多卡模式；`dflash2` 用在 `split`
+  - `k8v4` 与「KV 常驻层」冲突（`k8v5` 允许）；KV 常驻层 < 20480（官方最小值）；KV 常驻层非整数
+  - 「KV 池」关闭但并发槽位 < 2（官方要求 ≥2）
+  - 投机窗口 > 8（官方 Qwen4 默认 8）
+  - Windows 上设置 `idle-sleep` 或 `model-cache-mib`（官方仅 Linux）
+  - 特殊情况：上下文 `prompt + max_tokens` 超出时的 400，建议在高级参数打开「超限自动压缩输出」（`fit-max-tokens`）
+
+**4. 模型下载**
+- **仓库**：可直接输入任意 HF 仓库（`owner/name`），也可点右侧「仓库 ▾」下拉选常用仓库（STQ 社区 / Qwen4 官方 / SC117 社区去审 / Swift 社区微调 / Qwen3.8-Flash-Next / DeepSeek-V4.1-Flash / Qwen3.8-27B / Qwen3.6-35B-A3B / Hy4-flash / Inkling 2 Mini / ERNIE-5.5-Flash / Gemma 4 / Mistral 5 Nano / Muse Glimmer 1.5）
+- **预设**（23 项）：STQ v3 五档（4.000bpw-24GB / 3.000bpw-16GB / 2.750bpw-12GB / 2.500bpw-8GB / 2.000bpw-6GB-8GB）、Qwen4 官方 NVFP4 / MXFP8、Swift NVFP4 / MXFP8、SC117 社区去审 abliterated NVFP4 / MXFP8、以及其余官方模型默认包（含 Gemma 4 三档）；选中预设会带文件名提示，刷新后自动选中该文件，仓库里其它文件仍可手动选
+- 源：`hf-mirror.com`（推荐）/ `huggingface.co` / `ModelScope（备用）`；**当前源没有该仓库或读取失败时自动切换下一个源**（例如 ModelScope 查不到 STQ 仓库时会自动落到 hf-mirror 并写回设置）
+- 「刷新文件列表」→ 选中文件 → 「开始下载」；连接数默认 24
+- **网卡可多选**（按连接轮流绑定源地址，两条链路同时出带宽）
+- 支持暂停/继续、取消；断网/关界面都能续传（`.part` + `.bdstate.json`）
+- 完成后自动校验 sha256（仓库 `.sha256` 或 LFS oid），并直接设为当前模型
+
+**5. 测速**
+- 短测：同题跑 N 次，读引擎自报 `timings`，给 tok/s、预填充速度、草稿接受率
+- 官方 `basalt-bench`：填 `-p` 预填充深度 / `-t` 夹具，原始输出直接显示
+
+---
+
+## 四、实测记录（历史参考：RTX 5070 Ti Laptop 12 GB / 31.2 GB 内存，0.7.3 时期）
+
+| 项目 | 结果 |
+|---|---|
+| 一键部署引擎 | 77.9 MB，160 s（ghfast 线路，sha256 与发布摘要一致） |
+| 一键部署 CUDA 13 | 2.8 MB + 383 MB 轮子，33 s，抽出 3 个 DLL |
+| 启动到就绪（131072 上下文） | 加载 13.2 GiB / 15.8 s（cuda0 8.2 + ram 5.0） |
+| 服务健康 | `/health` `loaded: true`，`max_context: 131072`，`images: true` |
+| 短答吞吐 | 22 tok @ 72.5 tok/s，草稿接受 32%，专家缓存命中 76.8% |
+| 停止 | `POST /v1/unload` → `200`，显存释放，端口确认释放 |
+| 相对路径 | `settings.json` 存 `Basalt\basalt-v0.7.3-windows-x64`（现为 `basalt-v0.8.0-windows-x64`）等，实际启动、生成配置、`/health` 全部正常 |
+| 下载器 | 78 MB：分块取消 → 续传 → sha256 一致；HF LFS sha256 校验通过 |
+
+---
+
+## 五、已知限制
+
+1. **视觉默认 off**：12 GB 显存紧张。要图片输入就去「运行参数 → 视觉」选 `dynamic`；导入旧配置会沿用原来的 `dynamic`。
+2. **视频**需要 FFmpeg 6–9 运行库，缺了引擎会自己关掉视频（日志有说明）。
+3. **下载只面向 Basalt 模型文件**（单文件 `.basalt`），不处理 Strata 那种多文件 pack。
+4. exe 未做代码签名，首次运行 Windows SmartScreen 可能提示"仍要运行"。
+5. 启动器与引擎是**两个进程**：任务管理器里 `BasaltDeck.exe` + `basalt.exe` 都在是正常的。
+
+---
+
+## 六、故障排查
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 启动后进程立刻消失，没有任何输出 | 缺 CUDA 13 DLL（0xC0000135）。到「部署环境」点「只装 CUDA」，或检查「CUDA DLL 目录」 |
+| 引擎报 `--resident-budget-gib needs a finite number` | 这个键**不能**写字符串 `auto`，只能不写或用数字；启动器选 `auto` 时不会写进配置（v1.1.0 已修正） |
+| 0.8.0 启动报 `--kv q4_0` 或 `kv-pool: false / --no-kv-pool` 被拒绝 | 0.8.0 已移除；`kv` 改 nvfp4/int8/fp16/k8v4/k8v5，`KV 池下限` 改 auto/on/full/token 数字（v1.3.0 界面已同步） |
+| 0.8.0 serve 报 `No module named 'jinja2'` | 新引擎目录缺 `.venv`；运行 `uv sync --locked`，或让启动器更新引擎（v1.3.0 会自动复用旧 venv 依赖创建） |
+| 0.8.0 报 cuBLAS 加载失败 | 需要 `cublas64_13.dll` 与 `cublasLt64_13.dll` 在 PATH 目录（`Basalt\cuda13\bin`）；cudart 不再必需 |
+| 请求返回 400 `exceeds the context window … requests are never truncated` | 这是 `prompt + max_tokens > 上下文`：Basalt 默认直接拒绝、不截断历史。到「运行参数 → 高级 → 服务接口与开关」打开「超限自动压缩输出」（`fit-max-tokens`），并尽量压缩/新开会话 |
+| 设置 `k8v5` 时提示与 KV 常驻冲突 | 已按官方修正：只有 `k8v4` 不能和 `kv-resident` 同用，`k8v5` 可以（每格固定单卡） |
+| 「刷新文件列表」报 429 | 镜像限流：等 1 分钟或换 `huggingface.co` 源 |
+| 「刷新文件列表」在 ModelScope 下一直失败 | ModelScope 没有这些仓库（返回网页/无记录）；v1.4.0 已自动换源到 hf-mirror 并在日志里写明，若全部源都失败会逐条列出原因 |
+| 预设里找不到 4.000bpw-24GB / 去审包 | v1.4.0 已补全；旧版请升级 exe，或直接把仓库填 `florian862-art/Qwen4-35B-A3B-STQ-Basalt` / `SC117/Qwen4-35B-A3B-abliterated-Basalt` 后刷新文件列表 |
+| 部署引擎很慢 | 正常：国内到 GitHub 资产单连接只有几十 KB/s。启动器已自动选最快线路并多连接；仍慢可换时段 |
+| 端口被占 | 启动器自动顺延；要固定端口就先停占用方 |
+| 显存不够、速度垮 | 上下文降到 32768、或 `kv` 用 nvfp4、或 `vision` 关掉；看「校验」的估算 |
+| 改了模型文件位置 | 重新选模型路径并保存；相对写法按「模型根目录」解析，失效会被校验拦住 |
+
+---
+
+## 七、文件与源码（便携包）
+
+```
+<启动器目录>\
+  BasaltDeck.exe       打包好的单文件程序（双击）
+  README.md / LICENSE / THIRD_PARTY_NOTICES.md / BasaltDeck使用说明.md
+  basalt_launcher.py   界面与装配
+  bd_config.py         参数表 / 配置生成 / 校验 / 相对路径（单一数据源）
+  bd_env.py            引擎与 CUDA 13 运行时的下载安装、线路择优
+  bd_download.py       多连接 + 多网卡 + 续传 + sha256
+  bd_monitor.py        进程 / 端口 / 日志 / 显存 / /v1/status
+  bd_bench.py          短测 + basalt-bench
+  BasaltDeck.spec      PyInstaller 配置
+  assets\basaltdeck.ico
+  settings.json        干净初始路径（相对写法）与界面设置
+  profiles.json        仅一个空白的「默认配置」
+  run\                 运行时生成：运行配置、日志、接管状态
+  models\              模型根目录（不随包分发，在「模型下载」页下载）
+  Basalt\              引擎与运行时
+    basalt-v0.10.0-windows-x64\   bin\basalt.exe、serve\、.venv\、.python\（便携 Python 基）
+    cuda13\bin\                  CUDA 13 运行时 DLL（cublas64_13 / cublasLt64_13 / cudart64_13）
+```
+
+便携包内 `.venv\pyvenv.cfg` 的 `home` 写成相对路径 `.python`，由启动器以引擎目录为工作目录启动；
+移动整个文件夹后无需改任何路径。`settings.json` 里的三条相对写法指向包内目录，模型文件下载到 `models\`。
+
+重新打包：
+
+```
+py -3.11 -m pip install customtkinter==5.2.2 pyinstaller==6.22.3
+py -3.11 -m PyInstaller --noconfirm BasaltDeck.spec
+```
