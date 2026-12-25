@@ -5,14 +5,16 @@
   1. 引擎：GitHub 发布页的 basalt-v*-windows-x64.zip（直连慢就走 ghfast 镜像，多连接下载）
   2. CUDA 13 cuBLAS：0.8.0 起 serve 需要 cublas64_13.dll / cublasLt64_13.dll（不再需要 cudart）。
      从 PyPI 镜像取 nvidia-cuda-runtime / nvidia-cublas 的 win_amd64 轮子，只把 DLL 抽到指定目录。
-  3. 0.8.0 起引擎还需要 .venv（依赖包）；install_engine 若发现新目录没有 .venv，会复用旧引擎
-     的 venv 依赖（用其 pyvenv.cfg 里的 Python 新建 venv 并复制 site-packages），或尝试 uv sync --locked。
+  3. 0.8.0 起引擎还需要 .venv（依赖包），0.10.0+ 的 serve 还会按 pyproject.toml/uv.lock 校验包的精确版本；
+     install_engine 复用旧 venv 依赖后会用 venv 自带 pip 按新引擎 pyproject.toml 补齐/升级，
+     否则试 uv sync --locked；已装引擎的依赖不一致时也会在安装/修复时自动补齐。
 
 两条都不需要管理员权限，全部落在启动器旁边的相对目录里。
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -169,6 +171,125 @@ def _venv_ok(engine_dir: Path) -> bool:
     return (d / "Scripts" / "python.exe").is_file() or (d / "bin" / "python").is_file()
 
 
+def engine_deps(dest: Path) -> dict[str, str]:
+    """引擎 pyproject.toml 里 [project].dependencies 的精确版本（name -> version）。
+
+    0.10.0+ 的 serve 启动前会用 uv.lock 校验 .venv 里这些包的版本，不符直接拒绝启动
+    （例如 0.11.0 要求 pillow==13.0.0）。读不到 pyproject.toml 时返回 {} 不做校验。
+    """
+    pj = Path(dest) / "pyproject.toml"
+    try:
+        text = pj.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    m = re.search(r"(?ms)^\[project\]\s*(.*?)(?=^\[|\Z)", text)
+    if not m:
+        return {}
+    dm = re.search(r"(?ms)^dependencies\s*=\s*\[(.*?)\]", m.group(1))
+    if not dm:
+        return {}
+    out: dict[str, str] = {}
+    for name, ver in re.findall(r'"([A-Za-z0-9_.\-]+)==([^";\s]+)"', dm.group(1)):
+        out[name.lower()] = ver
+    return out
+
+
+def _venv_dist_versions(dest: Path) -> dict[str, str]:
+    """扫描 .venv 的 *.dist-info/METADATA 得到已装包版本（不启动解释器）。"""
+    sp = Path(dest) / ".venv" / "Lib" / "site-packages"
+    if not sp.is_dir():
+        cands = sorted((Path(dest) / ".venv" / "lib").glob("python*/site-packages"))
+        sp = cands[0] if cands else sp
+    out: dict[str, str] = {}
+    for d in sp.glob("*.dist-info"):
+        meta = d / "METADATA"
+        if not meta.is_file():
+            continue
+        name = ver = ""
+        try:
+            with open(meta, "r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i > 40:
+                        break
+                    if line.startswith("Name:") and not name:
+                        name = line.split(":", 1)[1].strip().lower()
+                    elif line.startswith("Version:") and not ver:
+                        ver = line.split(":", 1)[1].strip()
+                    if name and ver:
+                        break
+        except OSError:
+            continue
+        if name:
+            out[name] = ver
+    return out
+
+
+def venv_dep_problems(dest: Path) -> list[str]:
+    """按引擎 pyproject.toml 核对 .venv 依赖版本；返回不一致项说明，空列表 = 一致。"""
+    want = engine_deps(dest)
+    if not want:
+        return []
+    have = _venv_dist_versions(dest)
+    bad: list[str] = []
+    for name, ver in want.items():
+        got = have.get(name)
+        if got != ver:
+            bad.append(f"{name} {got or '缺失'}（需要 {ver}）")
+    return bad
+
+
+def repair_engine_venv(dest: Path, log, extra_pip_args: list[str] | None = None) -> bool:
+    """让引擎 .venv 的依赖版本与 pyproject.toml 一致：先用 venv 自带 pip 补齐，失败再试 uv sync --locked。
+
+    extra_pip_args 仅供离线/测试时追加 pip 参数（如 --no-index --find-links DIR）。
+    """
+    dest = Path(dest)
+    bad = venv_dep_problems(dest)
+    if not bad:
+        return True
+    log(f"[引擎] .venv 依赖与引擎要求不一致：{'；'.join(bad)}，尝试自动补齐…")
+    want = engine_deps(dest)
+    have = _venv_dist_versions(dest)
+    need = [f"{n}=={v}" for n, v in want.items() if have.get(n) != v]
+    py = dest / ".venv" / "Scripts" / "python.exe"
+    if not py.is_file():
+        py = dest / ".venv" / "bin" / "python"
+    if py.is_file() and need:
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        indexes = (["-i", PYPI, "--trusted-host", "pypi.tuna.tsinghua.edu.cn"],
+                   ["-i", "https://pypi.org/simple"])
+        for index_args in indexes:
+            cmd = [str(py), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                   "--upgrade", *index_args, *(extra_pip_args or []), *need]
+            log("[引擎] " + " ".join(cmd[1:]))
+            try:
+                r = subprocess.run(cmd, cwd=str(dest), env=env, capture_output=True, timeout=900)
+            except Exception as e:
+                log(f"[引擎] pip 补齐异常：{e}")
+                continue
+            if r.returncode == 0 and not venv_dep_problems(dest):
+                log("[引擎] .venv 依赖已按引擎锁定版本补齐")
+                return True
+            tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
+            log(f"[引擎] pip 未成功（rc={r.returncode}）：{' | '.join(tail)[:300]}")
+    uv = shutil.which("uv")
+    if uv:
+        log("[引擎] 尝试 uv sync --locked（官方方式）…")
+        try:
+            r = subprocess.run([uv, "sync", "--locked"], cwd=str(dest), capture_output=True, timeout=900)
+            if r.returncode == 0 and not venv_dep_problems(dest):
+                log("[引擎] uv sync 完成，.venv 依赖已对齐")
+                return True
+        except Exception as e:
+            log(f"[引擎] uv sync 异常：{e}")
+    left = venv_dep_problems(dest)
+    if left:
+        log(f"[引擎] .venv 依赖仍不匹配：{'；'.join(left)}")
+        return False
+    return True
+
+
 def setup_engine_venv(dest: Path, old_engine: Path | None, log) -> bool:
     """0.8.0+ 引擎需要 .venv。优先复用旧引擎 venv 的依赖包；其次 uv sync --locked。"""
     dest = Path(dest)
@@ -204,9 +325,12 @@ def setup_engine_venv(dest: Path, old_engine: Path | None, log) -> bool:
                                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
                         else:
                             shutil.copy2(item, t)
-                    log("[引擎] .venv 就绪（依赖复制自旧引擎 venv）")
-                    return True
-                log("[引擎] venv 已建但旧 site-packages 不可用，继续尝试 uv")
+                    if repair_engine_venv(dest, log):
+                        log("[引擎] .venv 就绪（依赖复制自旧引擎 venv，已按新引擎版本校验/补齐）")
+                        return True
+                    log("[引擎] 复制旧 venv 后依赖版本仍不符，继续尝试 uv")
+                else:
+                    log("[引擎] venv 已建但旧 site-packages 不可用，继续尝试 uv")
     uv = shutil.which("uv")
     if uv:
         log("[引擎] 尝试 uv sync --locked（官方方式）…")
@@ -215,8 +339,8 @@ def setup_engine_venv(dest: Path, old_engine: Path | None, log) -> bool:
         except Exception as e:
             log(f"[引擎] uv sync 异常：{e}")
             return False
-        if r.returncode == 0 and _venv_ok(dest):
-            log("[引擎] uv sync 完成")
+        if r.returncode == 0 and _venv_ok(dest) and not venv_dep_problems(dest):
+            log("[引擎] uv sync 完成，.venv 依赖已对齐")
             return True
         err = (r.stderr or b"").decode("utf-8", "replace")[-400:]
         log(f"[引擎] uv sync 失败：{err}")
@@ -278,6 +402,10 @@ def install_engine(asset: dict, dest: Path, log, progress, conns: int = 12,
     if not _venv_ok(dest):
         if not setup_engine_venv(dest, venv_from, log):
             raise RuntimeError("新引擎缺少 .venv 依赖，且自动创建失败。请在该目录运行 uv sync --locked（官方 README）后再启动")
+    elif not repair_engine_venv(dest, log):
+        left = "；".join(venv_dep_problems(dest))
+        raise RuntimeError(f"引擎 .venv 依赖与锁定版本不一致，自动补齐失败（{left}）。"
+                           f"请在该目录运行 uv sync --locked，或用 venv 的 pip 安装对应版本后再启动")
     log(f"[引擎] 完成：{dest / 'bin' / 'basalt.exe'}")
     return dest
 

@@ -379,6 +379,8 @@ class Launcher(ctk.CTk):
         r = ctk.CTkFrame(eng, fg_color="transparent")
         r.grid(row=2, column=0, columnspan=3, sticky="we", padx=10, pady=(2, 4))
         self._ghost(r, "获取版本列表", self.fetch_releases, 116, 30).pack(side="left")
+        self.venv_btn = self._ghost(r, "修复依赖", self.repair_venv, 92, 30)
+        self.venv_btn.pack(side="left", padx=(8, 0))
         self.rel_state = ctk.CTkLabel(r, text="点左边读取 GitHub 发布（需要能访问 api.github.com）",
                                       font=self.f_small, text_color=c["muted"])
         self.rel_state.pack(side="left", padx=10)
@@ -423,10 +425,20 @@ class Launcher(ctk.CTk):
         e, cuda = p["engine_dir"], p["cuda_dir"]
         ok = ENV.engine_ok(e)
         ver = ENV.installed_engine_version(e) if ok else ""
-        self.eng_state.configure(
-            text=(f"✓ 已安装{'（' + ver + '）' if ver else ''}　{e / 'bin' / 'basalt.exe'}" if ok
-                  else f"✗ 未安装　{e / 'bin' / 'basalt.exe'}"),
-            text_color=self.c["green"] if ok else self.c["red"])
+        deps = []
+        if ok:
+            deps = ENV.venv_dep_problems(e) if ENV._venv_ok(e) else ["缺少 .venv"]
+        if ok and deps:
+            txt = (f"✓ 已安装{'（' + ver + '）' if ver else ''}　{e / 'bin' / 'basalt.exe'}\n"
+                   f"⚠ .venv 依赖不符合引擎 pyproject.toml：{'；'.join(deps)}　→ 点「修复依赖」自动补齐")
+            col = self.c["yellow"]
+        elif ok:
+            txt = f"✓ 已安装{'（' + ver + '）' if ver else ''}　{e / 'bin' / 'basalt.exe'}"
+            col = self.c["green"]
+        else:
+            txt = f"✗ 未安装　{e / 'bin' / 'basalt.exe'}"
+            col = self.c["red"]
+        self.eng_state.configure(text=txt, text_color=col)
         dlls = len(list(cuda.glob("*64_13.dll"))) if str(cuda) else 0
         self.cuda_state.configure(
             text=(f"✓ 已有 {dlls} 个 CUDA 13 DLL　{cuda}" if dlls
@@ -479,6 +491,34 @@ class Launcher(ctk.CTk):
         dest = cur.parent / ENV.engine_folder_name(asset)
         old = cur if (cur.resolve() != dest.resolve() and ENV.engine_ok(cur)) else None
         return dest, old
+
+    def repair_venv(self):
+        """按引擎 pyproject.toml 校验并补齐 .venv 依赖（如 0.11.0 需要 pillow 13.0.0）。"""
+        if self.env_busy:
+            messagebox.showinfo("提示", "已经有一个部署任务在跑")
+            return
+        e = self._env_paths()["engine_dir"]
+        if not ENV.engine_ok(e):
+            messagebox.showwarning("提示", f"先安装引擎：{e / 'bin' / 'basalt.exe'}")
+            return
+        if not (ENV.venv_dep_problems(e) if ENV._venv_ok(e) else ["缺少 .venv"]):
+            messagebox.showinfo("依赖一致", ".venv 已安装的包版本与引擎 pyproject.toml 一致，无需修复")
+            return
+        self.env_busy = True
+        for b in list(getattr(self, "env_btns", [])) + [self.venv_btn]:
+            b.configure(state="disabled")
+        self.env_var.set("检查并补齐 .venv 依赖…")
+
+        def work():
+            try:
+                ok = ENV.repair_engine_venv(e, self.log_line)
+            except Exception as ex:
+                self.log_line(f"[环境] 依赖修复异常：{type(ex).__name__}: {ex}")
+                ok = False
+            self.q.put(("venv_repair", ok))
+
+        self.log_line(f"\n=== 校验 .venv 依赖：{e} ===")
+        threading.Thread(target=work, daemon=True).start()
 
     def start_env(self, kind: str):
         if self.env_busy:
@@ -1375,6 +1415,17 @@ class Launcher(ctk.CTk):
                     self._on_env_done(payload)
                 elif kind == "env_log":
                     self._append_log(payload)
+                elif kind == "venv_repair":
+                    self.env_busy = False
+                    for b in list(getattr(self, "env_btns", [])) + [getattr(self, "venv_btn", None)]:
+                        if b is not None:
+                            b.configure(state="normal")
+                    self.env_var.set("依赖已对齐" if payload else "依赖补齐失败，请看日志")
+                    self._refresh_env_state()
+                    if payload:
+                        messagebox.showinfo("完成", "引擎 .venv 依赖已与 pyproject.toml 对齐")
+                    else:
+                        messagebox.showwarning("未完成", "自动补齐失败，详见日志；可在该引擎目录执行 uv sync --locked 或用其 .venv 的 pip 安装对应版本")
         except queue.Empty:
             pass
         self.after(120, self._drain)
@@ -1405,6 +1456,11 @@ class Launcher(ctk.CTk):
             self.log_line("[进程已退出]")
             self._set_running(False)
             self.current_port = 0
+            self.attached = False
+            try:
+                self.svc.clear_state()      # 启动失败/进程已退出：别把死 PID 留在状态文件里被误“接管”
+            except Exception:
+                pass
         if self.svc.last.get("tok_s"):
             last = self.svc.last
             extra = f"  最近：{last.get('completion', 0)} tok @ {last['tok_s']:.1f} tok/s"

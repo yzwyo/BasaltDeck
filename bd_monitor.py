@@ -99,6 +99,51 @@ def find_pid_on_port(port: int) -> int | None:
     return None
 
 
+def pid_is_basalt(pid) -> bool:
+    """PID 是否仍是 basalt 引擎进程（防止状态文件里的旧 PID 被系统复用成别的进程后误判为在运行）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or not pid_alive(pid):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            k32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wintypes.DWORD,
+                                                       ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)]
+            ok = k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+            name = os.path.basename(buf.value or "").lower()
+            return bool(ok) and name.startswith("basalt")
+        finally:
+            k32.CloseHandle.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle(h)
+    except Exception:
+        return False
+
+
+def serves_basalt(port: int, timeout: float = 1.0) -> bool:
+    """端口上是否真的是 Basalt 服务：/health 的 service 为 basalt（加载中 503 的 JSON 也算）。"""
+    try:
+        obj, status = http_json(int(port), "/health", timeout=timeout)
+    except Exception:
+        return False
+    if not isinstance(obj, dict):
+        return False
+    return obj.get("service") == "basalt" or ("loaded" in obj and status in (200, 503))
+
+
 def pid_alive(pid) -> bool:
     if not pid:
         return False
@@ -280,7 +325,7 @@ class ServiceManager:
             port = int(st.get("port") or 0)
         except (TypeError, ValueError):
             port = 0
-        return (port, st) if port and port_open(port) else (0, {})
+        return (port, st) if port and serves_basalt(port, timeout=1.0) else (0, {})
 
     def has_tailers(self) -> bool:
         return bool(self._tailers)
@@ -373,8 +418,8 @@ class ServiceManager:
         pid = st.get("pid")
         if not port:
             return {}
-        alive = pid_alive(pid)
-        up = port_open(int(port))
+        alive = pid_is_basalt(pid)
+        up = serves_basalt(int(port), timeout=1.0)
         if not alive and not up:
             self.clear_state()
             return {}
@@ -408,7 +453,9 @@ class ServiceManager:
     def alive(self) -> bool:
         if self.proc is not None and self.proc.poll() is None:
             return True
-        return bool(self.pid and pid_alive(self.pid))
+        if self.pid and pid_is_basalt(self.pid):
+            return True
+        return bool(self.port and serves_basalt(self.port, timeout=0.8))
 
     # -- 停止 --
     def stop(self, graceful: bool = True, log=print) -> bool:

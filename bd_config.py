@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""BasaltDeck · 配置单一数据源 v1.1.0
+"""BasaltDeck · 配置单一数据源 v1.5.0（对照 Basalt 0.11.0 配置参考）
 
 PARAMS 一张表同时驱动：界面控件、帮助文字、官方默认提示、basalt_config.json 生成、校验规则。
 加一个参数只改这一处。
@@ -11,7 +11,7 @@ PARAMS 一张表同时驱动：界面控件、帮助文字、官方默认提示�
         auto="literal" → 引擎本身接受 "auto"，原样写进配置
         auto="omit"    → 不指定，交给引擎按机器自动选（写配置时跳过该键）
 
-Basalt 配置形态（0.7.3）：
+Basalt 配置形态（0.8.0 ~ 0.11.0，version 2）：
     { "version": 2,
       "models": [ { "model": "x.basalt", "alias": "qwen4", "kv": "nvfp4", ... } ],
       "server": { "host": "127.0.0.1", "port": 8080 } }
@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 
 APP_NAME = "BasaltDeck"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 SIGNATURE = "yzwyo"
 REPO_URL = "https://github.com/yzwyo/BasaltDeck"
 
@@ -75,7 +75,8 @@ PARAMS = [
        help="按 nvidia-smi 编号。单卡填 0；all = 全部可见卡；多卡逗号分隔（如 0,1）并填「多卡模式」"),
     _p("gpu-mode", "多卡模式", "gpu", kind="combo", auto="omit",
        choices=["auto", "peer", "split", "tensor", "pool"], default="auto", official="不指定（单卡）",
-       help="两张卡以上必须填：peer 对等 / split 分层 / pool 每卡一引擎。单卡填了会报错；0.8.0 起 tensor 可解析但所有模型都会拒绝"),
+       help="两张卡以上必须填：peer 对等 / split 分层 / pool 每卡一引擎（仅 server）/ tensor 逐层拆。"
+            "单卡填了会报错；0.8.0 起 tensor 所有模型都拒绝，0.11.0 已支持 Qwen4-35B-A3B 与 Mistral 5 Nano 两张卡，其它模型仍拒绝"),
     _p("gpu-share", "多卡分配比例", "gpu", kind="str",
        official="按多卡模式", help="各卡相对份额，如 3,1（按 gpu 顺序，每卡一个正数）"),
     _p("peer-reserve-mib", "对等卡预留 MiB", "gpu", kind="int", official="600",
@@ -123,6 +124,11 @@ PARAMS = [
        help="0.8.0 起是 KV 池下限：on/auto = 随对话伸缩（默认，不写进配置）；full = 每个并发槽预分配整个 max-context、不回收；"
             "数字 = 从启动就保留这么多 token 的 KV（可写 300000、300k、1M），超出后仍随对话伸缩。"
             "0.8.0 已移除 off/false/--no-kv-pool，填 off/false 会被引擎拒绝"),
+    _p("kv-disk", "KV 落盘目录", "ctx", kind="str", auto="omit",
+       official="关（留空/auto = 不落盘）",
+       help="0.11.0：Qwen4 与 Flash-Next 把流式 INT8 K/V 块写到该目录（无缓冲 DirectFile I/O），"
+            "显存只留常驻槽和小暂存环；要求 KV 量化=int8、KV 常驻层填明确的 ≥20480 数字、单个活动对话；"
+            "官方实测 macOS/RTX 5070 Ti：长上下文省锁页内存，但超出常驻槽部分 decode 会慢 6–11%"),
     _p("stall-seconds", "卡死超时 秒", "ctx", kind="int", official="60（0 = 永不）",
        help="请求心跳（token/预填充块/verify 窗口）停这么久就结束引擎让服务重启；"
             "prompt 层从 SSD 读专家的慢盘可调大"),
@@ -189,13 +195,14 @@ PARAMS = [
     # ================= 草稿、预填充与投机 =================
     _p("spec", "投机窗口", "draft", kind="combo", adv=False, auto="omit",
        choices=["auto", "0", "2", "3", "4", "5", "6", "8"], default="auto",
-       official="8（Qwen4；其余模型按草稿器：DeepSeek 6、Qwen3.8-27B 16、无草稿器 0）",
-       help="一次验证最多几个 token，0/1 = 关闭投机。官方 Qwen4 默认 8（DFlash2/MTP 都默认开 8，--spec 0 关闭）"),
+       official="8（MTP/Qwen4；Mistral 5 Nano 4；DeepSeek/Hy4 6–8；Qwen3.8-27B/Muse 16；无草稿器 0）",
+       help="一次验证最多几个 token，0/1 = 关闭投机。官方 0.11.0：Qwen4 默认 8（DFlash2/MTP 都是）；"
+            "Mistral 5 Nano 4；DeepSeek DSpark / Hy4 DFly2 8（--suffix-draft 0 时 6）；Qwen3.8-27B、Muse Glimmer 1.5 30B 16；无草稿器 0"),
     _p("drafter", "草稿器", "draft", kind="combo", adv=False, auto="omit",
        choices=["auto", "dmtp", "dflash2", "mtp"], default="auto",
-       official="0.8.0：单卡/peer 有 dmtp 段时 dmtp，否则 dflash2；分层多卡 mtp",
-       help="dmtp = MTP 起草首 token + DFlash2 块起草其余（0.8.0 单卡默认，若 pack 带该段）；"
-            "dflash2 = 块草稿器（单卡快，不支持分层多卡）；mtp = 多 token 预测；auto = 引擎按卡数与 pack 选。dmtp/dflash2 都不能配 split"),
+       official="单卡/peer 有 dmtp 段时 dmtp，否则 dflash2；分层多卡 mtp",
+       help="dmtp = MTP 起草首 token + DFlash2 块起草其余（单卡默认，若 pack 带该段）；"
+            "dflash2 = 块草稿器（单卡快，不支持分层多卡）；mtp = 多 token 预测；auto = 引擎按卡数与 pack 选（官方默认）。dmtp/dflash2 都不能配 split"),
     _p("mtp-window", "MTP 窗口", "draft", kind="int",
        official="32768（0 = 全部）", help="MTP 草稿器只看最后 N 个单元；0 = 全部。用 dflash2 时无效"),
     _p("mtp-max-t", "MTP 窗口上限", "draft", kind="int", official="0（= spec）",
@@ -239,6 +246,9 @@ PARAMS = [
        help="0.8.0：等待同模型轮次的请求上限，超出返回 429 + Retry-After"),
     _p("queue-timeout", "排队超时 秒", "srv", kind="int", where="server", official="不设（不限制）",
        help="0.8.0：请求排队最长等待秒数，超时返回 503 + Retry-After"),
+    _p("pool-spread", "请求按负载分流", "srv", kind="switch", where="server", default="off", official="off",
+       help="0.11.0：请求池里没有 session ID 的请求优先按负载路由（有空位且未在读 prompt 的副本优先），"
+            "prompt 前缀匹配只做平手裁决"),
     _p("api-key", "API Key", "srv", kind="str", adv=False, where="cmdline", default="",
        official="不设（本机直连免密钥）",
        help="对外服务时的访问密钥，只走命令行，不写进配置文件"),
@@ -301,8 +311,9 @@ PARAMS = [
        help="每段对话保留的检查点个数（官方数据：Flash-Next 每份约 118 MB RAM）；0 = 每次都从头读 prompt"),
     _p("checkpoint-pool-mib", "检查点锁页池 MiB", "conv", kind="int", official="4096",
        help="所有槽的检查点共享的锁页内存 MiB，启动即占；超出后最久未用的离开"),
-    _p("prompt-cache-every", "定期检查点 token", "conv", kind="int", official="16384（0 = 关）",
-       help="每读入 N 个新 token 额外打一个检查点（仅 RAM，qwen4exp 通用）"),
+    _p("prompt-cache-every", "定期检查点 token", "conv", kind="int", official="0（关；0.11.0 起默认关）",
+       help="每读入 N 个新 token 的整数倍打一个检查点（仅 RAM，qwen4exp 通用）；"
+            "0.11.0 把默认从 16384 改成 0（旧的 16384 实际不生效），设了才会生效"),
     _p("prompt-cache-root", "系统提示检查点 token", "conv", kind="int", official="2048（0 = 不检查点）",
        help="系统提示达到这么多 token 时，在末尾打检查点"),
     _p("turn-token", "回合起始 token id", "conv", kind="int", official="模型 pack 自带",
@@ -330,6 +341,17 @@ PARAMS = [
        official="模型下限（多数为 8192）", help="只把至少这么多 token 的对话存盘（RAM 停放不受影响）"),
     _p("conversation-cache-dir", "对话存盘目录", "conv", kind="str", official="模型缓存目录",
        help="换一个存放磁盘对话的目录"),
+    _p("conversation-cache-page-lock", "停放对话锁页", "conv", kind="switch", default="on", official="on",
+       as_str=True,
+       help="0.11.0：停放的对话内存层是否锁页（字符串 on/off）；off 仍可用，但系统可以把它的页换出到磁盘"),
+    _p("conversation-cache-park-mode", "停放会话写盘方式", "conv", kind="combo",
+       choices=["auto", "stream", "image"], default="auto", official="auto",
+       help="0.11.0：停放会话怎么进磁盘层。auto = RAM 层装不下或收不下时直接从会话写盘，否则整图写；"
+            "stream = 能流就流式写盘（RAM 只留流式装不下的）；image = 总是先整图放进 RAM 再写盘"),
+    _p("conversation-idle-seconds", "空闲会话过期 秒", "conv", kind="int", default="auto",
+       official="0（永不）",
+       help="0.11.0：会话闲置这么久后离开显存（有 RAM/磁盘层就去那里，否则丢弃），把单元格还给 KV 池与专家缓存；"
+            "有请求需要空间时过期会话也会被清出"),
 
     # ================= 采样与思考 =================
     _p("reasoning-effort", "推理强度", "smp", kind="combo", auto="omit",
@@ -338,6 +360,10 @@ PARAMS = [
        help="请求没指定 reasoning_effort 时的默认思考强度；auto = 不写，由模板决定"),
     _p("reasoning-budget-tokens", "思考预算 token", "smp", kind="int",
        official="0（不设预算）", help="请求没指定时的思考 token 预算；请求自己的值优先"),
+    _p("reasoning-wrap-up", "思考收束句式", "smp", kind="combo",
+       choices=["auto", "model", "bare"], default="auto", official="model",
+       help="0.11.0：思考预算到点时怎么收尾。model = 若模型带收束句且放得下就加上（默认）；"
+            "bare = 只写结束标记，不加模型收束句"),
     _p("thinking-loop-tokens", "思考重复收束 token", "smp", kind="int",
        official="256（0 = 关）", help="同一 token 在思考里连续重复 N 次，就收束思考开始作答"),
     _p("thinking-max-codeblocks", "思考代码块收束数", "smp", kind="int",
@@ -396,6 +422,10 @@ PARAMS = [
     _p("vision-exe", "视觉侧车程序", "vis", kind="str",
        official="引擎旁 basalt-vision.exe",
        help="vision=cpu 或显卡号时的侧车编码器可执行文件路径"),
+    _p("vision-cache-mib", "视觉编码缓存 MiB", "vis", kind="int",
+       official="1024（0 = 用完即丢）",
+       help="0.11.0：每个编码器缓存已编码图片/视频的服务器内存预算 MiB；"
+            "大于嵌入总和可复用长视频，活跃请求可暂时超出；开「媒体缓存」时校验过的字节也占 RAM"),
     _p("video-max-tokens", "视频 token 上限", "vis", kind="int",
        official="模型自带视频预算，否则 8192",
        help="单个视频所有帧合计的图片 token 上限（64–262144）。视频需要视觉开启且本机有 FFmpeg 6–9"),
@@ -896,6 +926,19 @@ def validate(prof: dict, settings: dict, card_gib: float = 12.0) -> list[tuple[s
         except ValueError:
             out.append(("error", "KV 常驻层必须是整数（cells），或 auto"))
 
+    kv_disk = str(params.get("kv-disk") or "").strip()
+    if kv_disk and kv_disk.lower() != "auto":
+        if kv != "int8":
+            out.append(("warn", f"0.11.0：KV 落盘要求「KV 量化」= int8（当前 {kv or '未设'}），否则引擎会拒绝启动"))
+        if not (kv_res_raw.isdigit() and int(kv_res_raw) >= 20480):
+            out.append(("warn", "0.11.0：KV 落盘要求「KV 常驻层」明确填 ≥20480 的数字（不能 auto/0），否则引擎会拒绝启动"))
+        try:
+            slots = int(str(params.get("max-running") or 1))
+        except ValueError:
+            slots = 1
+        if slots > 1:
+            out.append(("warn", "0.11.0：KV 落盘只支持单个活动对话，建议把「并发槽位」设为 1"))
+
     gpu = str(params.get("gpu") or "0").strip()
     mode = str(params.get("gpu-mode") or "").strip()
     multi = ("," in gpu) or gpu == "all"
@@ -904,7 +947,7 @@ def validate(prof: dict, settings: dict, card_gib: float = 12.0) -> list[tuple[s
     if mode not in ("", "auto") and not multi:
         out.append(("warn", "单卡时填了多卡模式，引擎会报错（多卡模式只允许配多卡）"))
     if mode == "tensor":
-        out.append(("warn", "0.8.0：gpu-mode=tensor 虽能解析，但所有模型都会拒绝；请用 peer / split / pool"))
+        out.append(("warn", "0.11.0：gpu-mode=tensor 仅支持 Qwen4-35B-A3B / Mistral 5 Nano 的两张卡；其它模型仍会拒绝，请用 peer / split / pool"))
 
     dr = str(params.get("drafter") or "").strip()
     if dr in ("dflash2", "dmtp") and mode == "split":

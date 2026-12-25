@@ -8,8 +8,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square" alt="platform">
-  <img src="https://img.shields.io/badge/version-1.4.0-2DD4BF?style=flat-square" alt="version">
-  <img src="https://img.shields.io/badge/engine-Basalt%200.8.0%20~%200.10.0-76B900?style=flat-square" alt="engine">
+  <img src="https://img.shields.io/badge/version-1.5.0-2DD4BF?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/engine-Basalt%200.8.0%20~%200.11.0-76B900?style=flat-square" alt="engine">
   <img src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/main%20model-not%20included-lightgrey?style=flat-square" alt="main model">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="telemetry">
@@ -20,7 +20,7 @@
 ---
 
 把 [Basalt](https://github.com/jesdga95/basalt)（MIT）本地推理引擎从命令行搬进图形界面：
-**引擎/CUDA 部署、144 项官方参数、模型下载、短测与官方 `basalt-bench`**，全在一个便携窗口里完成。
+**引擎/CUDA 部署、151 项官方参数、模型下载、短测与官方 `basalt-bench`**，全在一个便携窗口里完成。
 
 Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUDA 13 的 cuBLAS DLL、准备 Python `.venv`、记住上百个参数、
 到 Hugging Face 挑模型并处理几十 GB 的断线续传。**BasaltDeck 把这些麻烦做成一条可视化流程**：
@@ -29,14 +29,15 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 | 原生命令行的麻烦 | BasaltDeck 的做法 |
 |---|---|
 | 引擎、CUDA DLL、`.venv` 分开装，缺一样就 `0xC0000135` 或 `No module named ...` | **部署环境**：一键下载/校验/安装 Basalt 引擎与 CUDA 13 运行时；引擎按版本独立目录、旧版保留可回退；缺 `.venv` 自动重建（旧依赖或 `uv sync --locked`）；GitHub 慢速线路先测速再择优 |
-| 144 个英文 flag 记不住，改错一个就起不来 | **运行参数**：144 项官方参数分 9 组，中文名 + 小字官方键名 + 官方默认 + 悬停说明；开关用开关控件；`auto`/留空不写配置交给引擎；路径/冲突/显存内存实时校验（含 `fit-max-tokens` 等新版参数） |
+| 144 个英文 flag 记不住，改错一个就起不来 | **运行参数**：151 项官方参数分 9 组，中文名 + 小字官方键名 + 官方默认 + 悬停说明；开关用开关控件；`auto`/留空不写配置交给引擎；路径/冲突/显存内存实时校验（含 `fit-max-tokens` 等新版参数） |
 | 下 26–35 GB 模型怕断、怕下错文件 | **模型下载**：任意 Hugging Face 仓库、14 个常用仓库下拉、23 个预设；hf-mirror / HF / ModelScope 自动回退；多连接 + 多网卡分流；暂停/续传；下载完自动 sha256 校验 |
 | 想知道真实 tok/s 还得自己写脚本翻日志 | **测速**：短测直接读引擎 `timings`（decode / prefill / 草稿接受率）；也能一键跑官方 `basalt-bench` |
 | 换盘符/换电脑后绝对路径全失效 | **整目录便携**：所有路径相对启动器目录（引擎、CUDA、`models`、`run`）；配置、日志、许可都在同一文件夹，拷走即用 |
 | 启动报错只能猜；端口冲突、显存没释放更要手工处理 | 启动前校验；实时日志与显存读数；端口占用自动顺延；停止先 `/v1/unload` 释放显存再结束进程树 |
 
+- **v1.5.0 新变化**：适配 Basalt 0.11.0（151 项官方参数，含 `kv-disk`、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`）；引擎 `.venv` 依赖按 `pyproject.toml`/`uv.lock` 校验并自动补齐，不再因旧 `pillow 12.3.0` 被 0.11.0 拦下；「部署环境」页新增「修复依赖」按钮；修复失败启动后残留状态导致的误「接管」
 - 单文件 `BasaltDeck.exe`（约 12 MB，PyInstaller onefile，无需安装 Python；Windows 10/11 x64）
-- 适配 Basalt 0.8.0 ~ 0.10.0；目标显卡 NVIDIA Blackwell（RTX 50 系，sm_120）
+- 适配 Basalt 0.8.0 ~ 0.11.0；目标显卡 NVIDIA Blackwell（RTX 50 系，sm_120）
 - 无遥测、无账号；只有部署/下载/检查更新时访问你选择的源
 - **不包含任何模型权重**；模型在「模型下载」页保存到本地 `models\`，可保存多套参数配置切换
 
@@ -52,7 +53,7 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 
 ![部署环境](docs/screenshots/02-environment.png)
 
-**3. 运行参数** — 144 项官方参数分 9 组；中文名下方小字是官方配置键，留空/auto 交给引擎默认，实时校验冲突
+**3. 运行参数** — 151 项官方参数分 9 组；中文名下方小字是官方配置键，留空/auto 交给引擎默认，实时校验冲突
 
 ![运行参数](docs/screenshots/03-parameters.png)
 
@@ -77,7 +78,7 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 - 引擎按版本安装到独立目录（旧版保留可回退）；缺少 `.venv` 时自动复用旧 venv 依赖或 `uv sync --locked`
 
 **3. 运行参数**
-- **144 个 Basalt 官方参数**，分 9 组；常用 13 项之外收在「高级参数」里按需展开
+- **151 个 Basalt 官方参数**，分 9 组；常用 13 项之外收在「高级参数」里按需展开
 - 中文参数名下方小字显示官方配置键（如 `max-context`、`kv-resident`、`fit-max-tokens`）
 - 开关类用开关控件；留空/`auto` 不写进配置，交给引擎按机器决定；输入框灰字是官方默认值
 - 实时校验：路径失效、`k8v4` 与 KV 常驻冲突、`kv-pool` 关闭但并发<2、Windows 不支持的项、显存/内存估算过满等
@@ -96,16 +97,16 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 
 | 附件 | 大小 | 说明 |
 |---|---|---|
-| `BasaltDeck-1.4.0-portable-win64.zip` | 解压约 0.9 GB · zip 约 550 MB | **推荐**。解压即用：启动器 + Basalt 0.10.0 引擎 + CUDA 13 运行时（3 个 DLL）+ 自带 Python 3.13 运行时。**不含模型**，首次使用到「模型下载」页下载需要的 `.basalt` |
-| `BasaltDeck-1.4.0-launcher-only.zip` | 约 12 MB | 只有启动器和文档。适合已经装好引擎/CUDA 的用户，或自行在「部署环境」页一键安装 |
-| `basalt-deck-v1.4.0-source.zip` | 约 0.13 MB | 启动器源码、spec、图标、文档、许可（不含引擎/CUDA/模型） |
+| `BasaltDeck-1.5.0-portable-win64.zip` | 解压约 0.9 GB · zip 约 550 MB | **推荐**。解压即用：启动器 + Basalt 0.11.0 引擎 + CUDA 13 运行时（3 个 DLL）+ 自带 Python 3.13 运行时（`.venv` 锁定 pillow 13.0.0）。**不含模型**，首次使用到「模型下载」页下载需要的 `.basalt` |
+| `BasaltDeck-1.5.0-launcher-only.zip` | 约 12 MB | 只有启动器和文档。适合已经装好引擎/CUDA 的用户，或自行在「部署环境」页一键安装 |
+| `basalt-deck-v1.5.0-source.zip` | 约 0.14 MB | 启动器源码、spec、图标、文档、许可（不含引擎/CUDA/模型） |
 
 便携包的模型权重**不在包内**（Qwen4-35B-A3B 单模型约 26–35 GB），请在启动器里选择预设下载。
 下载与校验完成后会自动设为当前模型并生成配置。
 
 ## 快速开始
 
-1. 解压 `BasaltDeck-1.4.0-portable-win64.zip` 到任意目录。
+1. 解压 `BasaltDeck-1.5.0-portable-win64.zip` 到任意目录。
 2. 双击 `BasaltDeck.exe`。
 3. 打开「模型下载」→ 选预设（如 `Qwen4-35B-A3B-STQ-3.000bpw-16GB` 或官方 NVFP4）→ 刷新文件列表 → 选文件 → 开始下载。
 4. 下载完成后回到「运行参数」检查参数（默认已按 12 GB 显存场景给了一套保守值，可自行调整），点底部「启动」。
@@ -152,7 +153,7 @@ py -3.11 -m PyInstaller --noconfirm BasaltDeck.spec
 ## 已知限制
 
 - exe 未做代码签名，首次运行 Windows SmartScreen 可能提示「仍要运行」。
-- 只有 Windows x64；路径与参数按 Basalt 0.8.0 ~ 0.10.0 的配置结构适配（0.7.3 旧版参数有差异）。
+- 只有 Windows x64；路径与参数按 Basalt 0.8.0 ~ 0.11.0 的配置结构适配（0.7.3 旧版参数有差异）。
 - 「短测」走 OpenAI 兼容接口，需要先启动模型；「basalt-bench」会自己拉起引擎，**不要**在服务已占用同一端口/显存时同时跑大模型。
 - 模型文件很大，下载速度取决于网络与源；`ModelScope` 不托管社区量化仓库时会自动切到 hf-mirror。
 - 视觉默认关闭（12 GB 显存紧张）；需要图片输入在「运行参数 → 视觉」选 `dynamic`。
@@ -190,7 +191,7 @@ BasaltDeck 只是外壳，真正跑起模型的是下面这些开源项目与社
 <p align="center"><a href="#basaltdeck">中文</a> | <b>English</b></p>
 
 A Windows desktop launcher that takes the [Basalt](https://github.com/jesdga95/basalt) local inference engine out of the command line:
-**engine/CUDA setup, 144 official settings, model downloads, quick tests and the official `basalt-bench`** — all in one portable window.
+**engine/CUDA setup, 151 official settings, model downloads, quick tests and the official `basalt-bench`** — all in one portable window.
 
 Basalt is fast, but the raw workflow makes you assemble everything yourself: fetch the engine, place the CUDA 13 cuBLAS DLLs,
 prepare a Python `.venv`, memorise dozens of flags, then pick a model on Hugging Face and babysit a 26–35 GB download.
@@ -200,14 +201,15 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 | Pain with the raw CLI | What BasaltDeck does |
 |---|---|
 | Engine, CUDA DLLs and `.venv` installed separately; one missing piece gives `0xC0000135` or `No module named ...` | **Environment**: one-click download/verify/install for the Basalt engine and the CUDA 13 runtime; each engine version has its own folder (rollback keeps the old one); missing `.venv` is rebuilt from the old engine or with `uv sync --locked`; slow GitHub mirrors are speed-tested before downloading |
-| 144 English flags to remember; one typo and it will not start | **Runtime parameters**: 144 official settings in 9 groups with Chinese labels, the original config key underneath, official defaults and hover help; real toggle switches; `auto`/empty is omitted so the engine decides; instant validation of paths, conflicts and VRAM/RAM estimates (including newer options such as `fit-max-tokens`) |
+| 144 English flags to remember; one typo and it will not start | **Runtime parameters**: 151 official settings in 9 groups with Chinese labels, the original config key underneath, official defaults and hover help; real toggle switches; `auto`/empty is omitted so the engine decides; instant validation of paths, conflicts and VRAM/RAM estimates (including newer options such as `fit-max-tokens`) |
 | A 26–35 GB download that breaks easily or may be the wrong file | **Model download**: any Hugging Face repo, a dropdown of 14 common repos and 23 presets; automatic fallback across hf-mirror / HF / ModelScope; multi-connection and multi-NIC transfers; pause/resume; SHA-256 verification after download |
 | Measuring real tok/s means writing scripts and reading logs | **Benchmark**: a quick test reads engine `timings` (decode / prefill / draft acceptance); the official `basalt-bench` is one click away |
 | Absolute paths break after moving to another drive or machine | **Fully portable folder**: every path is relative to the launcher folder (engine, CUDA, `models`, `run`); configs, logs and licences travel together — copy the folder and run |
 | Startup errors are opaque; busy ports and unreleased VRAM need manual cleanup | Pre-flight validation, live logs and VRAM readout, automatic port fallback, and Stop calls `/v1/unload` before terminating the process tree |
 
+- **New in v1.5.0**: Basalt 0.11.0 support (151 official settings, including `kv-disk`, `pool-spread`, `vision-cache-mib`, `conversation-cache-page-lock/park-mode`, `conversation-idle-seconds`, `reasoning-wrap-up`); the engine `.venv` is checked against `pyproject.toml`/`uv.lock` and repaired automatically (no more startup blocks from stale `pillow 12.3.0`); a **Repair dependencies** button in the Environment tab; stale state files no longer cause false "attached" status
 - Single executable `BasaltDeck.exe` (~12 MB, PyInstaller onefile, no Python installation required; Windows 10/11 x64)
-- Supports Basalt 0.8.0 – 0.10.0; target GPU: NVIDIA Blackwell (RTX 50 series, sm_120)
+- Supports Basalt 0.8.0 – 0.11.0; target GPU: NVIDIA Blackwell (RTX 50 series, sm_120)
 - No telemetry, no account; network access happens only when you deploy, download models or check for updates
 - **No model weights are bundled** — models are saved under `models\` from the Download tab, and multiple parameter profiles can be kept
 
@@ -223,7 +225,7 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 
 ![Environment](docs/screenshots/02-environment.png)
 
-**3. Runtime parameters** — 144 official settings in 9 groups, Chinese labels with the original config key underneath, empty/`auto` left to the engine, inline validation
+**3. Runtime parameters** — 151 official settings in 9 groups, Chinese labels with the original config key underneath, empty/`auto` left to the engine, inline validation
 
 ![Runtime parameters](docs/screenshots/03-parameters.png)
 
@@ -248,7 +250,7 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 - Each engine version is installed in its own folder (previous versions are kept for rollback); if `.venv` is missing it is recreated from an older engine or with `uv sync --locked`
 
 **3. Runtime parameters**
-- **144 official Basalt settings** in 9 groups; the 13 common ones are visible and the rest live under Advanced
+- **151 official Basalt settings** in 9 groups; the 13 common ones are visible and the rest live under Advanced
 - Chinese labels with the official config key underneath (`max-context`, `kv-resident`, `fit-max-tokens`, ...)
 - Switches are real toggles; empty/`auto` is omitted from the generated config so the engine picks its default
 - Validation for missing paths, `k8v4` + KV-resident conflicts, `kv-pool` disabled with a single slot, Windows-only limitations, VRAM/RAM over-commit, etc.
@@ -267,16 +269,16 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 
 | Asset | Size | Description |
 |---|---|---|
-| `BasaltDeck-1.4.0-portable-win64.zip` | ~0.9 GB extracted, ~550 MB zip | **Recommended.** Ready to run: launcher + Basalt 0.10.0 engine + CUDA 13 runtime (3 DLLs) + bundled Python 3.13 runtime for `.venv`. **No models included** — download a `.basalt` pack in the app |
-| `BasaltDeck-1.4.0-launcher-only.zip` | ~12 MB | Launcher and docs only. For users who already have an engine/CUDA runtime, or who install them from the Environment tab |
-| `basalt-deck-v1.4.0-source.zip` | ~0.13 MB | Launcher source, PyInstaller spec, icon, docs and licenses (no engine/CUDA/models) |
+| `BasaltDeck-1.5.0-portable-win64.zip` | ~0.9 GB extracted, ~550 MB zip | **Recommended.** Ready to run: launcher + Basalt 0.11.0 engine + CUDA 13 runtime (3 DLLs) + bundled Python 3.13 runtime for `.venv` (locked `pillow 13.0.0`). **No models included** — download a `.basalt` pack in the app |
+| `BasaltDeck-1.5.0-launcher-only.zip` | ~12 MB | Launcher and docs only. For users who already have an engine/CUDA runtime, or who install them from the Environment tab |
+| `basalt-deck-v1.5.0-source.zip` | ~0.14 MB | Launcher source, PyInstaller spec, icon, docs and licenses (no engine/CUDA/models) |
 
 Model weights are **not** bundled (a Qwen4-35B-A3B pack is roughly 26–35 GB). Pick a preset in the Download tab;
 after the download and checksum pass, the launcher selects it and generates a ready-to-run profile.
 
 ## Quick start
 
-1. Extract `BasaltDeck-1.4.0-portable-win64.zip` anywhere.
+1. Extract `BasaltDeck-1.5.0-portable-win64.zip` anywhere.
 2. Run `BasaltDeck.exe`.
 3. Open **Model download** → choose a preset (e.g. `Qwen4-35B-A3B-STQ-3.000bpw-16GB` or the official NVFP4) → Refresh file list → select the file → Start.
 4. Check **Runtime parameters** (sensible conservative defaults for a 12 GB card are provided) and click **Start** at the bottom.
@@ -323,7 +325,7 @@ Runtime target: Windows x64 with Python 3.11. `Pillow` is only used during devel
 ## Known limitations
 
 - The exe is not code-signed; Windows SmartScreen may warn on first launch.
-- Windows x64 only; parameter definitions target Basalt 0.8.0 – 0.10.0 (0.7.3 had different options).
+- Windows x64 only; parameter definitions target Basalt 0.8.0 – 0.11.0 (0.7.3 had different options).
 - The quick test uses the OpenAI-compatible API and requires a running model; `basalt-bench` starts its own engine — do not run it while a model is already occupying the same GPU/port.
 - Model downloads depend on your network and the chosen source; community repos on ModelScope fall back to the hf-mirror automatically.
 - Vision is off by default (tight for 12 GB cards); set **Runtime parameters → Vision** to `dynamic` if you need image input.

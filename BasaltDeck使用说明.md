@@ -2,9 +2,13 @@
 
 给 Basalt 用的模型启动管理器。双击 `BasaltDeck.exe` 即用，配置/状态都存在本目录（便携）。
 
-- 版本：v1.4.0 · 签名 yzwyo（适配 Basalt 0.8.0 ~ 0.10.0）
+- 版本：v1.5.0 · 签名 yzwyo（适配 Basalt 0.8.0 ~ 0.11.0）
 - 打包：PyInstaller 单文件，12 MB，无需安装 Python
 - 依赖：引擎与 CUDA 13 运行时都能在「部署环境」页**一键下载安装**，不依赖系统里装没装 CUDA
+- v1.5.0 更新（适配 Basalt 0.11.0）：
+  - 参数表补齐 0.11.0 新增 7 项（共 151 项）：`kv-disk`（KV 流式落盘目录，需 kv=int8 + kv-resident≥20480 显式数字 + 单会话，校验会提前提示）、`pool-spread`（无会话请求按负载分流）、`vision-cache-mib`（视觉编码缓存 `MiB`）、`conversation-cache-page-lock`（停放对话锁页）、`conversation-cache-park-mode`（停放写盘方式 auto/stream/image）、`conversation-idle-seconds`（空闲会话过期秒数）、`reasoning-wrap-up`（思考收束句式 model/bare）
+  - 文案按 0.11.0 更新：`gpu-mode=tensor` 已支持 Qwen4-35B-A3B 与 Mistral 5 Nano 两张卡（其它模型仍拒绝）；`prompt-cache-every` 默认改为 0（关）；`drafter`、`spec` 默认说明按 0.11.0 配置参考更新
+  - 修复 0.10.0+ 更新引擎后 `.venv` 依赖版本滞后导致 `basalt serve` 被 doctor 拦下（如 0.11.0 报 `has pillow 12.3.0 (uv.lock: 13.0.0)`）：安装/更新引擎时按新引擎 `pyproject.toml` 校验 `.venv` 已装包版本，不一致自动用 venv 的 pip 补齐（再回退 `uv sync --locked`）；「部署环境」页新增「**修复依赖**」按钮，依赖不符时状态行黄色提示并可直接一键补齐
 - v1.4.0 更新（模型下载页 + 预设补全，按 Basalt v0.10.0 `docs/models` 与各仓库实际文件核对）：
   - **仓库框可自由输入**（任意 HF 仓库 `owner/name`），右侧加「**仓库 ▾**」下拉：STQ 社区量化 / 官方 Qwen4 / 社区去审 SC117（abliterated）/ 社区微调 Swift / 其余 10 个官方模型仓库
   - **下载源自动回退**：当前源没有这个仓库或读取失败时（如 ModelScope 查不到这些仓库）自动按顺序尝试下一源（hf-mirror / Hugging Face 官方），成功后把下载源写回设置
@@ -29,7 +33,7 @@
 | 模型根目录 | `models` | `<启动器目录>\models\*.basalt` |
 
 - 也允许 `..\models`、`Basalt\xxx` 这种写法。本机 2026-12-16 升级后的实际写法：`Basalt\basalt-v0.8.0-windows-x64`、`Basalt\cuda13\bin`、`models`（0.7.3 保留在同一层，可回退）。
-  **注意**：相对路径是相对**启动器所在目录**，不是相对旧位置——把引擎/models 换到别的层级后，这三条要跟着改（改错不会静默：启动前校验会红字拦住）。便携包当前写法：`Basalt\basalt-v0.10.0-windows-x64`、`Basalt\cuda13\bin`、`models`。
+  **注意**：相对路径是相对**启动器所在目录**，不是相对旧位置——把引擎/models 换到别的层级后，这三条要跟着改（改错不会静默：启动前校验会红字拦住）。
 - 填绝对路径仍然可用（跨盘时没法相对，会原样保留）。
 - 旧版本存的绝对路径在启动时自动转成相对写法。
 - 模型文件若在「模型根目录」下，配置里只存文件名。
@@ -71,13 +75,13 @@
   只把 `cudart64_13.dll`、`cublas64_13.dll`、`cublasLt64_13.dll` 抽到 CUDA 目录，不动系统安装、不需要管理员。
 - **线路自动择优**：GitHub 资产直连经常「能连上但几乎不动」。启动器会先对直连 / `ghfast.top` / `gh-proxy.com`
   各实测 1 MiB 速度，再用最快的线路多连接下载，失败自动换下一条（实测直连 38 KB/s、ghfast 129 KB/s → 选 ghfast）。
-- 路径状态实时显示：`✓ 已安装（0.7.3）`、`✓ 已有 4 个 CUDA 13 DLL`。
+- 路径状态实时显示：`✓ 已安装（0.11.0）`、`✓ 已有 3 个 CUDA 13 DLL`；若 `.venv` 依赖与引擎 `pyproject.toml` 不符会黄色告警，并可用旁边的「**修复依赖**」按钮自动补齐。
 
-**3. 运行参数**（常用 13 项 + 高级 131 项，共 144 项，覆盖 Basalt 0.8.0 官方配置参考）
+**3. 运行参数**（常用 13 项 + 高级 138 项，共 151 项，覆盖 Basalt 0.8.0 ~ 0.11.0 官方配置参考）
 - 常用：显卡编号、上下文长度、KV 量化、KV 常驻层、并发槽位、专家缓存、n-gram 表读取、投机窗口、草稿器、端口、监听地址、API Key、视觉
 - 每个中文名下方的小字是**官方参数名（配置键）**；悬停显示「官方默认：…」与说明；开关类用开关控件
-- 右上「高级参数」开关展开 9 组分类（显存与多卡 12 · 上下文与 KV 15 · 专家缓存与内存 16 · 草稿/预填充/投机 11 · 服务接口与开关 31 · 对话缓存 16 · 采样与思考 25 · 视觉与多模态 7 · 实验与模型专用 11）；高级控件延迟到窗口显示后才创建，不拖慢启动
-- 0.8.0 语义变化：`KV 池下限 kv-pool` 现在是 auto/on（随对话伸缩，默认不写）/ full（每槽按整个上下文预分配）/ token 数字（如 262144、300k、1M），填 off/false 会启动失败；`kv` 的 Qwen4 选项不含 `q4_0`（0.8.0 已移除）；`草稿器 drafter` 有 auto/dmtp/dflash2/mtp，单卡默认 dflash2（pack 带 dmtp 段时为 dmtp）
+- 右上「高级参数」开关展开 9 组分类（显存与多卡 12 · 上下文与 KV 16 · 专家缓存与内存 16 · 草稿/预填充/投机 11 · 服务接口与开关 32 · 对话缓存 19 · 采样与思考 26 · 视觉与多模态 8 · 实验与模型专用 11）；高级控件延迟到窗口显示后才创建，不拖慢启动
+- 0.8.0 语义变化：`KV 池下限 kv-pool` 现在是 auto/on（随对话伸缩，默认不写）/ full（每槽按整个上下文预分配）/ token 数字（如 262144、300k、1M），填 off/false 会启动失败；`kv` 的 Qwen4 选项不含 `q4_0`（0.8.0 已移除）；`草稿器 drafter` 有 auto/dmtp/dflash2/mtp，单卡默认 dflash2（pack 带 dmtp 段时为 dmtp）；0.11.0 新增 `kv-disk`（Qwen4 流式 INT8 K/V 落盘，要求 kv=int8、kv-resident 明确 ≥20480、max-running=1）、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`；`gpu-mode=tensor` 0.11.0 起支持 Qwen4-35B-A3B / Mistral 5 Nano 两张卡；`prompt-cache-every` 默认 0（关）
 - 官方文档里的「Flash-Next」指 `qwen4exp` 引擎，同样运行 Qwen4——标「Flash-Next」的参数对 Qwen4 同样适用；仅 DeepSeek / Inkling 的专用项归在「实验与模型专用」
 - **留空/`auto` 就不写进配置**，交给引擎按机器自己定；每个输入框的灰字就是官方默认
 - 「官方默认」按钮：整份参数回到引擎默认（上下文仍保留当前值，避免掉到 8192）
@@ -106,7 +110,7 @@
 
 ---
 
-## 四、实测记录（历史参考：RTX 5070 Ti Laptop 12 GB / 31.2 GB 内存，0.7.3 时期）
+## 四、实测记录（本机 RTX 5070 Ti Laptop 12 GB / 31.2 GB 内存）
 
 | 项目 | 结果 |
 |---|---|
@@ -139,6 +143,7 @@
 | 引擎报 `--resident-budget-gib needs a finite number` | 这个键**不能**写字符串 `auto`，只能不写或用数字；启动器选 `auto` 时不会写进配置（v1.1.0 已修正） |
 | 0.8.0 启动报 `--kv q4_0` 或 `kv-pool: false / --no-kv-pool` 被拒绝 | 0.8.0 已移除；`kv` 改 nvfp4/int8/fp16/k8v4/k8v5，`KV 池下限` 改 auto/on/full/token 数字（v1.3.0 界面已同步） |
 | 0.8.0 serve 报 `No module named 'jinja2'` | 新引擎目录缺 `.venv`；运行 `uv sync --locked`，或让启动器更新引擎（v1.3.0 会自动复用旧 venv 依赖创建） |
+| 0.11.0 serve 报 `the Python environment of …\.venv\Scripts\python.exe has pillow 12.3.0 (uv.lock: 13.0.0): run uv sync` 或 `basalt doctor: error ... a problem above stops basalt serve` | 更新引擎时沿用了旧 `.venv` 的包版本，与 0.11.0 `pyproject.toml`/`uv.lock` 锁定的版本不符，被 0.11.0 启动前自检拦下（不是参数问题）。v1.5.0 起：到「部署环境」点「**修复依赖**」（或重新装引擎会自动补齐）；也可在该引擎目录执行 `uv sync --locked`，或用 `.venv\Scripts\python.exe -m pip install -U pillow==13.0.0` |
 | 0.8.0 报 cuBLAS 加载失败 | 需要 `cublas64_13.dll` 与 `cublasLt64_13.dll` 在 PATH 目录（`Basalt\cuda13\bin`）；cudart 不再必需 |
 | 请求返回 400 `exceeds the context window … requests are never truncated` | 这是 `prompt + max_tokens > 上下文`：Basalt 默认直接拒绝、不截断历史。到「运行参数 → 高级 → 服务接口与开关」打开「超限自动压缩输出」（`fit-max-tokens`），并尽量压缩/新开会话 |
 | 设置 `k8v5` 时提示与 KV 常驻冲突 | 已按官方修正：只有 `k8v4` 不能和 `kv-resident` 同用，`k8v5` 可以（每格固定单卡） |
@@ -152,35 +157,32 @@
 
 ---
 
-## 七、文件与源码（便携包）
+## 七、文件与源码
 
 ```
-<启动器目录>\
-  BasaltDeck.exe       打包好的单文件程序（双击）
-  README.md / LICENSE / THIRD_PARTY_NOTICES.md / BasaltDeck使用说明.md
-  basalt_launcher.py   界面与装配
-  bd_config.py         参数表 / 配置生成 / 校验 / 相对路径（单一数据源）
-  bd_env.py            引擎与 CUDA 13 运行时的下载安装、线路择优
-  bd_download.py       多连接 + 多网卡 + 续传 + sha256
-  bd_monitor.py        进程 / 端口 / 日志 / 显存 / /v1/status
-  bd_bench.py          短测 + basalt-bench
-  BasaltDeck.spec      PyInstaller 配置
+D:\BasaltDeck\        （2026-12-15 由 E: 迁到 D:，目录结构不变）
+  BasaltDeck.exe      打包好的单文件程序（双击）
+  basalt_launcher.py  界面与装配
+  bd_config.py        参数表 / 配置生成 / 校验 / 相对路径（单一数据源）
+  bd_env.py           引擎与 CUDA 13 运行时的下载安装、线路择优
+  bd_download.py      多连接 + 双网卡 + 续传 + sha256
+  bd_monitor.py       进程 / 端口 / 日志 / 显存 / /v1/status
+  bd_bench.py         短测 + basalt-bench
+  BasaltDeck.spec     PyInstaller 配置
   assets\basaltdeck.ico
-  settings.json        干净初始路径（相对写法）与界面设置
-  profiles.json        仅一个空白的「默认配置」
-  run\                 运行时生成：运行配置、日志、接管状态
-  models\              模型根目录（不随包分发，在「模型下载」页下载）
-  Basalt\              引擎与运行时
-    basalt-v0.10.0-windows-x64\   bin\basalt.exe、serve\、.venv\、.python\（便携 Python 基）
-    cuda13\bin\                  CUDA 13 运行时 DLL（cublas64_13 / cublasLt64_13 / cudart64_13）
+  profiles.json       你的配置（模型、参数）
+  settings.json       路径（相对写法）与界面设置
+  run\                运行配置、日志、接管状态
+  models\             模型根目录（*.basalt + *.state.json）
+  Basalt\             引擎与运行时
+    basalt-v0.8.0-windows-x64\   bin\basalt.exe 等（当前使用，含 .venv）
+    basalt-v0.7.3-windows-x64\   上一版，保留可回退
+    cuda13\bin\                  CUDA 13 运行时 DLL（cuBLAS 必需）
+    basalt_config.json           命令行直跑用的配置（相对写法）
+    start_basalt.bat             命令行直跑脚本（%~dp0，整目录可搬）
 ```
 
-便携包内 `.venv\pyvenv.cfg` 的 `home` 写成相对路径 `.python`，由启动器以引擎目录为工作目录启动；
-移动整个文件夹后无需改任何路径。`settings.json` 里的三条相对写法指向包内目录，模型文件下载到 `models\`。
+整目录搬走后无需改任何路径：`settings.json` 里的三条相对写法 + `start_basalt.bat` 的 `%~dp0` 都跟着走。
 
-重新打包：
-
-```
-py -3.11 -m pip install customtkinter==5.2.2 pyinstaller==6.22.3
-py -3.11 -m PyInstaller --noconfirm BasaltDeck.spec
-```
+重新打包：`python -m PyInstaller --noconfirm BasaltDeck.spec`（Python 3.11 + customtkinter 5.2.2 + PyInstaller 6.22.3）。
+自检：`python basalt_launcher.py --selftest`。
