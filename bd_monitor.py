@@ -290,6 +290,7 @@ class ServiceManager:
         self._fh = None
         self._tailers: list[LogTailer] = []
         self.last: dict = {}
+        self.gen = 0                 # 启动/停止代次：用于丢弃跨代次的旧监控快照
 
     # -- 状态文件 --
     def save_state(self):
@@ -300,16 +301,20 @@ class ServiceManager:
             self.state_path.write_text(json.dumps({
                 "pid": self.pid, "port": self.port, "console_log": str(self.console_log or ""),
                 "engine_log": str(self.engine_log or ""), "started": self.started_at,
-                "config": self.config_name,
+                "config": self.config_name, "gen": self.gen,
             }, ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError:
             pass
 
-    def clear_state(self):
+    def clear_state(self, force: bool = False) -> bool:
+        """删除状态文件；只要本实例端口仍有 Basalt 服务就拒绝删除，防止误判导致接管断链。"""
+        if not force and self.port and serves_basalt(self.port, timeout=0.8):
+            return False
         try:
             self.state_path.unlink()
         except OSError:
             pass
+        return True
 
     def load_state(self) -> dict:
         try:
@@ -317,15 +322,60 @@ class ServiceManager:
         except Exception:
             return {}
 
+    def _candidate_ports(self) -> list[int]:
+        """用于状态文件缺失时的端口兜底扫描：运行配置里出现过的端口 + 8080..8089。"""
+        ports: list[int] = []
+
+        def add(p):
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                return
+            if 1024 < p < 65536 and p not in ports:
+                ports.append(p)
+
+        add(self.port)
+        for p in range(8080, 8090):
+            add(p)
+        try:
+            for f in self.state_path.parent.glob("*.json"):
+                try:
+                    obj = json.loads(f.read_text(encoding="utf-8"))
+                    if isinstance(obj, dict):
+                        add((obj.get("server") or {}).get("port"))
+                except Exception:
+                    pass
+        except OSError:
+            pass
+        return ports
+
     def running_service(self) -> tuple[int, dict]:
-        """状态文件记录的端口若仍在监听，返回 (port, state)；否则 (0, {})。
+        """找到仍在运行的 Basalt 服务，返回 (port, state)；否则 (0, {})。
+        优先读状态文件；状态缺失或失效时按候选端口 + /health 兜底并回写状态文件。
         用于界面自愈：本地 running 标志丢失时，靠端口事实恢复「运行中」。"""
         st = self.load_state()
         try:
             port = int(st.get("port") or 0)
         except (TypeError, ValueError):
             port = 0
-        return (port, st) if port and serves_basalt(port, timeout=1.0) else (0, {})
+        if port and serves_basalt(port, timeout=1.0):
+            return (port, st)
+        for p in self._candidate_ports():
+            if serves_basalt(p, timeout=0.6):
+                st = {
+                    "pid": find_pid_on_port(p), "port": p,
+                    "console_log": str(self.state_path.parent / "logs" / f"basalt-{p}.console.log"),
+                    "engine_log": str(find_engine_log() or ""), "started": time.time(),
+                    "config": "",
+                }
+                try:
+                    self.state_path.parent.mkdir(parents=True, exist_ok=True)
+                    self.state_path.write_text(json.dumps(st, ensure_ascii=False, indent=1),
+                                               encoding="utf-8")
+                except OSError:
+                    pass
+                return (p, st)
+        return (0, {})
 
     def has_tailers(self) -> bool:
         return bool(self._tailers)
@@ -400,6 +450,7 @@ class ServiceManager:
         except Exception as e:
             return False, f"启动失败：{e}"
 
+        self.gen += 1
         self.pid = self.proc.pid
         self.port = int(port)
         self.api_key = api_key
@@ -416,15 +467,16 @@ class ServiceManager:
         st = self.load_state()
         port = st.get("port")
         pid = st.get("pid")
-        if not port:
-            return {}
-        alive = pid_is_basalt(pid)
-        up = serves_basalt(int(port), timeout=1.0)
-        if not alive and not up:
-            self.clear_state()
-            return {}
+        if not (pid_is_basalt(pid) or (port and serves_basalt(int(port), timeout=1.0))):
+            # 状态文件缺失或已失效：兜底扫描端口，找回仍在跑的服务
+            port, st = self.running_service()
+            if not port:
+                self.clear_state(force=True)
+                return {}
+            pid = st.get("pid")
+        self.gen += 1
         self.port = int(port)
-        self.pid = int(pid) if alive else (find_pid_on_port(int(port)) or None)
+        self.pid = int(pid) if pid_is_basalt(pid) else (find_pid_on_port(int(port)) or None)
         self.attached = True
         self.proc = None
         self.started_at = float(st.get("started") or time.time())
@@ -459,6 +511,7 @@ class ServiceManager:
 
     # -- 停止 --
     def stop(self, graceful: bool = True, log=print) -> bool:
+        self.gen += 1                 # 停止期间的旧快照全部作废
         port = int(self.port or 0)
         roots: list[int] = []
 
@@ -517,7 +570,7 @@ class ServiceManager:
         if ok:
             self.pid = None
             self.attached = False
-            self.clear_state()
+            self.clear_state(force=True)
         else:
             # 端口还在：保留状态文件，并记住现在占端口的 PID，方便再次强制结束/重新接管
             owner = find_pid_on_port(port)

@@ -117,6 +117,7 @@ class Launcher(ctk.CTk):
         self._health: dict | None = None
         self._stopped_at = 0.0
         self._stopping = False
+        self._dead_since: float | None = None
 
         self.svc = M.ServiceManager(STATE_FILE, self.log_line)
         self._edit_idx = 0
@@ -1194,6 +1195,9 @@ class Launcher(ctk.CTk):
         if self.running:
             messagebox.showinfo("提示", "服务已在运行（或已接管），先停止再启动")
             return
+        if self._stopping:
+            messagebox.showinfo("提示", "服务正在停止，请稍候再启动")
+            return
         if not self.check_config():
             return
         self.save_profile()
@@ -1228,7 +1232,22 @@ class Launcher(ctk.CTk):
             messagebox.showerror("启动失败", msg)
             return
         self.current_port, self.attached = port, False
+        self._dead_since = None
+        self._drop_stale_proc()
         self._set_running(True, starting=True)
+
+    def _drop_stale_proc(self):
+        """丢弃启动/接管前入队的旧 proc 快照，避免用历史 alive 覆盖当前状态。"""
+        saved = []
+        while True:
+            try:
+                k, v = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if k != "proc":
+                saved.append((k, v))
+        for k, v in saved:
+            self.q.put((k, v))
 
     def _run_tag(self) -> str:
         """状态栏后缀：运行中的是哪个配置；与界面当前选中的不一致时点出来。"""
@@ -1264,6 +1283,8 @@ class Launcher(ctk.CTk):
         if not self.running or self._stopping:
             return
         self._stopping = True
+        self.svc.gen += 1
+        self._dead_since = None
         self._set_stopping_ui()
         self.log_line("=== 正在停止（先 unload 释放显存，再结束进程树）===")
         threading.Thread(target=self._stop_worker, args=(True,), daemon=True).start()
@@ -1272,12 +1293,16 @@ class Launcher(ctk.CTk):
         if not self.running or self._stopping:
             return
         self._stopping = True
+        self.svc.gen += 1
+        self._dead_since = None
         self._set_stopping_ui()
         self.log_line("=== 强制结束（结束整个进程树）===")
         threading.Thread(target=self._stop_worker, args=(False,), daemon=True).start()
 
     def _set_stopping_ui(self):
         try:
+            c = self.c
+            self.start_btn.configure(state="disabled", fg_color=c["card2"], hover_color=c["card2"])
             self.stop_btn.configure(state="disabled")
             self.kill_btn.configure(state="disabled")
             self.status_var.set(f"正在停止 · 端口 {self.current_port} …")
@@ -1301,6 +1326,8 @@ class Launcher(ctk.CTk):
         cfg = getattr(self.svc, "config_name", "") or ""
         if cfg and any(p.get("name") == cfg for p in self.profiles):
             self._select_profile(cfg)          # 下拉框对齐实际在跑的配置
+        self._dead_since = None
+        self._drop_stale_proc()
         self._set_running(True, starting=False)
         self.log_line(f"[接管] 检测到服务仍在运行，端口 {self.current_port}，PID {self.svc.pid}，已续读日志")
 
@@ -1323,9 +1350,13 @@ class Launcher(ctk.CTk):
         self.svc.console_log = Path(st.get("console_log") or (LOG_DIR / f"basalt-{port}.console.log"))
         self.svc.engine_log = self.svc.engine_log or M.find_engine_log()
         self.svc.config_name = str(st.get("config") or "")
+        self.svc.gen += 1
+        self.svc.save_state()       # 回写兜底重建的状态，供下次重开直接接管
         self.svc.ensure_tailers()
         self.current_port = int(port)
         self.attached = True
+        self._dead_since = None
+        self._drop_stale_proc()
         self._set_running(True, starting=False)
         self.log_line(f"[重新接管] 服务仍在运行：端口 {port}，PID {self.svc.pid}，已恢复「运行中」")
 
@@ -1376,6 +1407,9 @@ class Launcher(ctk.CTk):
                     self._on_proc(payload)
                 elif kind == "stopped":
                     self._stopping = False
+                    self._dead_since = None
+                    c = self.c
+                    self.start_btn.configure(state="normal", fg_color=c["green"], hover_color=c["green_hover"])
                     port = self.current_port
                     still_up = bool(port and M.port_open(port))
                     if still_up:
@@ -1431,6 +1465,8 @@ class Launcher(ctk.CTk):
         self.after(120, self._drain)
 
     def _on_proc(self, info: dict):
+        if info.get("gen") != self.svc.gen:
+            return                      # 跨代次（停止前/旧启动）的旧快照一律丢弃
         c = self.c
         if info.get("gpu"):
             self.gpu_var.set("  ".join(info["gpu"]))
@@ -1442,6 +1478,7 @@ class Launcher(ctk.CTk):
         h = info.get("health")
         if h:
             self._health = h
+            self._dead_since = None
             if h.get("loaded"):
                 if self.running and (self.starting or self.status_var.get().startswith("启动中")):
                     self.starting = False
@@ -1453,14 +1490,18 @@ class Launcher(ctk.CTk):
                 self.status_var.set(f"加载中{' %.0f%%' % (pct * 100) if isinstance(pct, (int, float)) else ''}"
                                     f" · 端口 {self.current_port}")
         elif not info.get("alive") and self.running:
-            self.log_line("[进程已退出]")
-            self._set_running(False)
-            self.current_port = 0
-            self.attached = False
-            try:
-                self.svc.clear_state()      # 启动失败/进程已退出：别把死 PID 留在状态文件里被误“接管”
-            except Exception:
-                pass
+            # 当场复核 + 连续掉线 4 秒，防止旧快照/瞬时波动把活着的服务判死
+            if self.svc.alive() or (self.current_port and M.serves_basalt(self.current_port, 0.8)):
+                self._dead_since = None
+            elif self._dead_since is None:
+                self._dead_since = time.time()
+            elif time.time() - self._dead_since >= 4.0 and not self.svc.alive():
+                self.log_line("[进程已退出]")
+                self._set_running(False)
+                self.current_port = 0
+                self.attached = False
+                self.svc.clear_state()      # 已确认端口无服务，安全清理死 PID
+                self._dead_since = None
         if self.svc.last.get("tok_s"):
             last = self.svc.last
             extra = f"  最近：{last.get('completion', 0)} tok @ {last['tok_s']:.1f} tok/s"
@@ -1492,7 +1533,8 @@ class Launcher(ctk.CTk):
         while True:
             try:
                 gpu = [f"GPU{g['index']} {g['used']}/{g['total']} MiB ({g['util']}%)" for g in M.gpu_stats()]
-                info = {"gpu": gpu, "alive": self.svc.alive()}
+                info = {"gpu": gpu, "alive": self.svc.alive(),
+                        "gen": self.svc.gen, "at": time.time()}
                 if self.running and self.current_port:
                     info["health"] = self.svc.health()
                     info["status"] = self.svc.status()
