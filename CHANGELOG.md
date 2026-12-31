@@ -3,7 +3,7 @@
 ## v1.6.0 — 2026-12-31（2027-01-01 启动提速修订重发）
 
 ### 启动提速 / Startup speed
-- 网卡探测改 `GetAdaptersAddresses` 直读（2.8–3.3 s → 3.5–6.7 ms，不再启 PowerShell）；接管探测先以 `GetTcpTable2` 过滤监听端口再发 `/health`（6.05 s → 9.7 ms）；建窗前设定外观模式省去首次 2.8 s 重绘；PyInstaller 改 onedir 免去每次解包。实测 GUI 窗口出现 9.6 s → 3.6 s，`--selftest` 6.4 s → 1.5 s。
+- 网卡探测改 `GetAdaptersAddresses` 直读（2.8–3.3 s → 3.5–6.7 ms，不再启 PowerShell）；接管探测先以 `GetTcpTable2` 过滤监听端口再发 `/health`（6.05 s → 9.7 ms）；建窗前设定外观模式省去首次 2.8 s 重绘；PyInstaller 改 onedir 免去每次解包。随后把展开高级参数时的 `_build_adv` 延迟从 60 ms 调到 700 ms，消除首屏 map 前的 2.2 s 阻塞；最终实测 GUI 窗口出现 9.6 s → 1.1 s（无论是否展开高级参数），`--selftest` 6.4 s → 1.5 s。
 - 注意：onedir 版 `BasaltDeck.exe` 需与 `_internal/` 同目录（便携包与 launcher-only 已包含）。
 
 

@@ -75,15 +75,19 @@ def default_settings() -> dict:
 
 class Launcher(ctk.CTk):
     def __init__(self):
-        super().__init__(fg_color=THEMES["dark"]["bg"])
-        self.settings = {**default_settings(), **C.load_json(SETTINGS_FILE, {})}
+        # 建窗前先定外观：否则系统浅色下先按 Light 建好全部控件，再 apply_theme 切 Dark 会重绘一遍（实测 2.8 s）
+        init_settings = {**default_settings(), **C.load_json(SETTINGS_FILE, {})}
+        init_mode = str(init_settings.get("theme") or "dark")
+        if init_mode not in THEMES:
+            init_mode = "dark"
+        ctk.set_appearance_mode("Dark" if init_mode == "dark" else "Light")
+        super().__init__(fg_color=THEMES[init_mode]["bg"])
+        self.settings = init_settings
         # 旧版存的绝对路径 → 相对启动器目录（跨盘算不出来就原样保留）
         for key in ("engine_dir", "cuda_dir", "models_dir"):
             if self.settings.get(key):
                 self.settings[key] = C.rel_to_base(BASE, self.settings[key])
-        self.mode = str(self.settings.get("theme") or "dark")
-        if self.mode not in THEMES:
-            self.mode = "dark"
+        self.mode = init_mode
         self.c = THEMES[self.mode]
         raw = C.load_json(PROFILES_FILE, {})
         self.profiles: list[dict] = raw.get("profiles") if isinstance(raw.get("profiles"), list) else []
@@ -661,13 +665,21 @@ class Launcher(ctk.CTk):
                 self.adv_frames.append(advf)
                 self._adv_specs.append((advf, adv))
         if show_adv:
-            # 高级参数控件较多：等窗口先画出来再建，避免拖慢启动器打开
-            self.after(60, self._build_adv)
+            # 高级参数 136 项控件较多：必须等首屏窗口完成显示后再建，
+            # 60ms 会在窗口首次 map 前抢事件循环、把「窗口出现」拖慢约 2.2 秒
+            self._adv_job = self.after(700, self._build_adv)
 
     def _build_adv(self):
         """首次需要时再创建高级参数控件（延迟到窗口显示后，启动不卡）。"""
         if getattr(self, "_adv_built", False):
             return
+        job = getattr(self, "_adv_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._adv_job = None
         self._adv_built = True
         show = self.adv_var.get() == "on"
         for advf, items in getattr(self, "_adv_specs", []):
@@ -962,7 +974,8 @@ class Launcher(ctk.CTk):
         self.dl_var = tk.StringVar(value="未开始")
         ctk.CTkLabel(prog, textvariable=self.dl_var, font=self.f_small,
                      text_color=c["muted"]).pack(anchor="w", padx=2, pady=(4, 0))
-        self.refresh_ifaces()
+        # 窗口显示后再填网卡框（GetAdaptersAddresses 仅几毫秒，不占建窗路径）
+        self.after(250, lambda: self.refresh_ifaces() if self.winfo_exists() else None)
 
     # ------------------------------------------------------------- Tab4
     def _build_tab_bench(self, parent):
@@ -1021,7 +1034,8 @@ class Launcher(ctk.CTk):
         mode = mode if mode in THEMES else "dark"
         changed = mode != self.mode
         self.mode, self.c = mode, THEMES[mode]
-        ctk.set_appearance_mode(mode)
+        if ctk.get_appearance_mode().lower() != mode:
+            ctk.set_appearance_mode(mode)
         self.settings["theme"] = mode
         C.save_json(SETTINGS_FILE, self.settings)
         if not changed or not self._built:
@@ -1723,21 +1737,12 @@ class Launcher(ctk.CTk):
         self.log_line(f"[仓库] {repo}（点「刷新文件列表」读取文件）")
 
     def refresh_ifaces(self):
-        """后台探测网卡：PowerShell 探测要 2 秒多，不能卡在窗口创建路径上。"""
-        for ch in self.iface_box.winfo_children():
-            ch.destroy()
-        self.iface_vars = []
-        ctk.CTkLabel(self.iface_box, text="探测网卡中…", font=self.f_small,
-                     text_color=self.c["muted"]).pack(side="left")
-
-        def work():
-            try:
-                data = M.list_ifaces()
-            except Exception:
-                data = []
-            self.q.put(("ifaces", data))
-
-        threading.Thread(target=work, daemon=True).start()
+        """直读网卡（iphlpapi，几毫秒）：不再启 PowerShell，也不用后台线程/「探测中」闪一下。"""
+        try:
+            data = M.list_ifaces()
+        except Exception:
+            data = []
+        self._fill_ifaces(data)
 
     def _fill_ifaces(self, ifaces):
         for ch in self.iface_box.winfo_children():

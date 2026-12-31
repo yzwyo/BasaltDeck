@@ -133,8 +133,55 @@ def pid_is_basalt(pid) -> bool:
         return False
 
 
+def listening_ports() -> set[int]:
+    """GetTcpTable2 直读 IPv4 LISTEN 端口（毫秒级）。
+    本机 loopback 连接被防火墙/筛选延迟 ~2 s 才返回 ECONNREFUSED，
+    先查监听表可避免对一堆关闭端口逐个发 HTTP 白等超时。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class MIB_TCPROW2(ctypes.Structure):
+        _fields_ = [("dwState", wintypes.DWORD), ("dwLocalAddr", wintypes.DWORD),
+                    ("dwLocalPort", wintypes.DWORD), ("dwRemoteAddr", wintypes.DWORD),
+                    ("dwRemotePort", wintypes.DWORD), ("dwOwningPid", wintypes.DWORD),
+                    ("dwOffloadState", ctypes.c_int)]
+
+    class MIB_TCPTABLE2(ctypes.Structure):
+        _fields_ = [("dwNumEntries", wintypes.DWORD), ("table", MIB_TCPROW2 * 1)]
+
+    fn = ctypes.WinDLL("iphlpapi", use_last_error=True).GetTcpTable2
+    fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+    fn.restype = wintypes.DWORD
+    size = wintypes.DWORD(0)
+    buf = None
+    for _ in range(3):
+        rc = fn(buf, ctypes.byref(size), False)
+        if rc == 122:                               # ERROR_INSUFFICIENT_BUFFER
+            buf = ctypes.create_string_buffer(size.value)
+            continue
+        if rc != 0:
+            raise ctypes.WinError(rc)
+        break
+    else:
+        raise OSError("GetTcpTable2 缓冲区大小不稳定")
+    if buf is None:
+        return set()
+    tbl = ctypes.cast(buf, ctypes.POINTER(MIB_TCPTABLE2)).contents
+    rows = ctypes.cast(ctypes.addressof(tbl.table),
+                       ctypes.POINTER(MIB_TCPROW2 * tbl.dwNumEntries)).contents
+    # MIB_TCP_STATE_LISTEN=2；127.0.0.1 = 0x0100007F；0.0.0.0 = 0
+    return {socket.ntohs(r.dwLocalPort) for r in rows
+            if r.dwState == 2 and r.dwLocalAddr in (0, 0x0100007F)}
+
+
 def serves_basalt(port: int, timeout: float = 1.0) -> bool:
-    """端口上是否真的是 Basalt 服务：/health 的 service 为 basalt（加载中 503 的 JSON 也算）。"""
+    """端口上是否真的是 Basalt 服务：/health 的 service 为 basalt（加载中 503 的 JSON 也算）。
+    先用监听表过滤没在听的端口，避免 loopback 探测的秒级延迟。"""
+    try:
+        if int(port) not in listening_ports():
+            return False
+    except Exception:
+        pass
     try:
         obj, status = http_json(int(port), "/health", timeout=timeout)
     except Exception:
@@ -166,25 +213,153 @@ def kill_tree(pid) -> bool:
         return False
 
 
-def list_ifaces() -> list[dict]:
-    """列出可用 IPv4 网卡： [{alias, ipv4}]"""
-    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-          "Get-NetIPConfiguration | Where-Object {$_.IPv4Address -and $_.NetAdapter.Status -eq 'Up'}"
-          " | Select-Object InterfaceAlias,@{n='ipv4';e={$_.IPv4Address.IPAddress}},"
-          "@{n='gw';e={$_.IPv4DefaultGateway.NextHop}} | ConvertTo-Json -Compress")
+def _list_ifaces_win32() -> list[dict]:
+    """iphlpapi.GetAdaptersAddresses 直读网卡（毫秒级，无子进程）。
+    结构布局照 MSDN 的 IP_ADAPTER_ADDRESSES_LH / IP_ADAPTER_UNICAST_ADDRESS_LH /
+    IP_ADAPTER_GATEWAY_ADDRESS_LH，取到 FriendlyName、IPv4、默认网关。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class _SOCKADDR_IN(ctypes.Structure):
+        _fields_ = [("sin_family", wintypes.USHORT), ("sin_port", wintypes.USHORT),
+                    ("sin_addr", ctypes.c_ubyte * 4), ("sin_zero", ctypes.c_char * 8)]
+
+    class _SOCKET_ADDRESS(ctypes.Structure):
+        _fields_ = [("lpSockaddr", ctypes.c_void_p), ("iSockaddrLength", ctypes.c_int)]
+
+    class _ADAPTER_UNICAST(ctypes.Structure):
+        _fields_ = [("Length", wintypes.ULONG), ("Flags", wintypes.DWORD),
+                    ("Next", ctypes.c_void_p), ("Address", _SOCKET_ADDRESS)]
+
+    class _ADAPTER_GATEWAY(ctypes.Structure):
+        _fields_ = [("Length", wintypes.ULONG), ("Flags", wintypes.DWORD),
+                    ("Next", ctypes.c_void_p), ("Address", _SOCKET_ADDRESS)]
+
+    class _ADAPTER_ADDRESSES(ctypes.Structure):
+        pass
+
+    _ADAPTER_ADDRESSES._fields_ = [
+        ("Length", wintypes.ULONG), ("IfIndex", wintypes.DWORD),
+        ("Next", ctypes.c_void_p),
+        ("AdapterName", ctypes.c_char_p),
+        ("FirstUnicastAddress", ctypes.POINTER(_ADAPTER_UNICAST)),
+        ("FirstAnycastAddress", ctypes.c_void_p),
+        ("FirstMulticastAddress", ctypes.c_void_p),
+        ("FirstDnsServerAddress", ctypes.c_void_p),
+        ("DnsSuffix", wintypes.LPWSTR),
+        ("Description", wintypes.LPWSTR),
+        ("FriendlyName", wintypes.LPWSTR),
+        ("PhysicalAddress", ctypes.c_ubyte * 8),
+        ("PhysicalAddressLength", wintypes.DWORD),
+        ("Flags", wintypes.DWORD),
+        ("Mtu", wintypes.DWORD),
+        ("IfType", wintypes.DWORD),
+        ("OperStatus", ctypes.c_int),
+        ("Ipv6IfIndex", wintypes.DWORD),
+        ("ZoneIndices", wintypes.DWORD * 16),
+        ("FirstPrefix", ctypes.c_void_p),
+        ("TransmitLinkSpeed", ctypes.c_ulonglong),
+        ("ReceiveLinkSpeed", ctypes.c_ulonglong),
+        ("FirstWinsServerAddress", ctypes.c_void_p),
+        ("FirstGatewayAddress", ctypes.POINTER(_ADAPTER_GATEWAY)),
+    ]
+
+    def ipv4_of(ptr) -> str:
+        sa = ptr.Address.lpSockaddr
+        if not sa:
+            return ""
+        sin = ctypes.cast(sa, ctypes.POINTER(_SOCKADDR_IN)).contents
+        if sin.sin_family != 2:                     # AF_INET
+            return ""
+        ip = ".".join(str(b) for b in sin.sin_addr)
+        return "" if ip.startswith(("127.", "0.")) else ip
+
+    fn = ctypes.WinDLL("iphlpapi", use_last_error=True).GetAdaptersAddresses
+    fn.argtypes = [wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p,
+                   ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG)]
+    fn.restype = wintypes.DWORD
+    # AF_UNSPEC=0；跳过 anycast/multicast/dns(0x000E)，加 INCLUDE_GATEWAYS(0x0080)
+    flags = 0x000E | 0x0080
+    size = wintypes.ULONG(0)
+    buf = None
+    for _ in range(3):
+        rc = fn(0, flags, None, buf, ctypes.byref(size))
+        if rc == 111:                               # ERROR_BUFFER_OVERFLOW
+            buf = ctypes.create_string_buffer(size.value)
+            continue
+        if rc != 0:
+            raise ctypes.WinError(rc)
+        if buf is None:
+            return []
+        break
+    else:
+        raise OSError("GetAdaptersAddresses 缓冲区大小不稳定")
+
+    out = []
+    ad_ptr = ctypes.cast(buf, ctypes.POINTER(_ADAPTER_ADDRESSES))
+    while ad_ptr:
+        ad = ad_ptr.contents
+        # IF_TYPE_SOFTWARE_LOOPBACK=24；IF_OPER_STATUS_UP=1
+        if ad.IfType != 24 and ad.OperStatus == 1:
+            ip = ""
+            u = ad.FirstUnicastAddress
+            while u:
+                ip = ipv4_of(u.contents)
+                if ip and not ip.startswith("169.254."):
+                    break
+                ip = ""
+                u = (ctypes.cast(u.contents.Next, ctypes.POINTER(_ADAPTER_UNICAST))
+                     if u.contents.Next else None)
+            if ip:
+                gw = ""
+                g = ad.FirstGatewayAddress
+                while g:
+                    cand = ipv4_of(g.contents)
+                    if cand:
+                        gw = cand
+                        break
+                    g = (ctypes.cast(g.contents.Next, ctypes.POINTER(_ADAPTER_GATEWAY))
+                         if g.contents.Next else None)
+                out.append({"alias": ad.FriendlyName or "", "ipv4": ip, "gw": gw})
+        ad_ptr = (ctypes.cast(ad.Next, ctypes.POINTER(_ADAPTER_ADDRESSES))
+                  if ad.Next else None)
+    return out
+
+
+def _list_ifaces_ipconfig() -> list[dict]:
+    """备用：ipconfig 文本解析（约 30–60 ms，不启 PowerShell）。"""
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                             capture_output=True, timeout=15, creationflags=CREATE_NO_WINDOW)
-        txt = out.stdout.decode("utf-8", "replace")
-        if '"ipv4"' not in txt:
-            txt = out.stdout.decode("mbcs", "replace")
-        data = json.loads(txt) if txt.strip() else []
-        if isinstance(data, dict):
-            data = [data]
-        return [{"alias": str(d.get("InterfaceAlias") or ""), "ipv4": str(d.get("ipv4") or ""),
-                 "gw": str(d.get("gw") or "")} for d in data if d.get("ipv4")]
+        out = subprocess.run(["ipconfig"], capture_output=True, timeout=5,
+                             creationflags=CREATE_NO_WINDOW)
+        txt = out.stdout.decode("mbcs", "replace")
+        blocks = re.split(r"\n\s*\n", txt)
+        res = []
+        for b in blocks:
+            m_name = re.search(r"^(?:Ethernet|Wireless|无线|以太|本地连接)[^\n:]*:\s*(.+)$",
+                               b, re.M | re.I)
+            m_ip = re.search(r"IPv4[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", b, re.I)
+            m_gw = re.search(r"(?:Default Gateway|默认网关)[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", b, re.I)
+            if m_ip:
+                ip = m_ip.group(1)
+                if not ip.startswith(("127.", "169.254.", "0.")):
+                    res.append({"alias": (m_name.group(1).strip() if m_name else ""),
+                                "ipv4": ip, "gw": (m_gw.group(1) if m_gw else "")})
+        return res
     except Exception:
         return []
+
+
+def list_ifaces() -> list[dict]:
+    """列出可用 IPv4 网卡：[{alias, ipv4, gw}]。
+    v1.6.0 提速：改 iphlpapi.GetAdaptersAddresses 直读（毫秒级），
+    原 PowerShell Get-NetIPConfiguration 实测要 2.8–3.3 s。"""
+    try:
+        data = _list_ifaces_win32()
+        if data:
+            return data
+    except Exception:
+        pass
+    return _list_ifaces_ipconfig()
 
 
 def gpu_stats() -> list[dict]:
