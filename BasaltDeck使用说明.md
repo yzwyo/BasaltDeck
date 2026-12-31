@@ -6,6 +6,7 @@
 - 打包：PyInstaller 单文件，12 MB，无需安装 Python
 - 依赖：引擎与 CUDA 13 运行时都能在「部署环境」页**一键下载安装**，不依赖系统里装没装 CUDA
 - v1.6.0 更新（适配 Basalt 0.12.0）：
+  - **启动速度优化**：网卡探测改为 Windows API 直读（毫秒级，不再启 PowerShell）；接管探测先看 TCP 监听表再发 `/health`；外观模式在建窗前设定；打包改 onedir，`BasaltDeck.exe` 与 `_internal/` 必须放在同一目录（相对路径、便携搬迁不受影响）。GUI 窗口出现从约 9.6 s 降到约 3.6 s
   - **参数页按模型族自适应**（Qwen4 / DeepSeek-V4.1-Flash / Hy4 / Hy4.1 / Qwen3.8-Flash-Next / Qwen3.8-27B / Qwen3.6 / Gemma 4 / ERNIE-5.5 / Inkling 2 Mini / Mistral 5 Nano / Muse Glimmer 1.5，认不出的模型按「通用」全部放行）：切换模型时，**KV 量化 / 草稿器 / 投机窗口**的下拉候选按 0.12.0 官方文档裁剪（DeepSeek 只有 `fp8`/`fp16`、Mistral 5 Nano 只有 `fp8`/`int8`、只有 Qwen4 与 Flash-Next 能选草稿器……），族不接受的旧值自动回落到该族默认；不适用的参数在名字后标「（不适用）」、悬停写明原因；`kv-resident` 的占位与规则跟着变（Mistral 只能填 `host`、Muse Glimmer 可填 `host`/`auto`、DeepSeek/Hy4 不支持）；`校验` 按族拦错（KV 取值、草稿器、rope/yarn、kv-resident、专属参数），`显存估算` 的权重按模型查表、KV 字节按族取；API 别名若还是通用默认 `qwen4` 会自动跟随模型族（自己起的别名不动）；不适用的参数不再写进配置
   - 参数表按 0.12.0 配置参考调整（共 149 项）：移除 5 个已删除的 control-vector 参数（`control-vector`、`control-vector-scaled`、`control-vector-layer-range`、`cvec-mode`、`cvec-dir`，0.12.0 起统一改用 `adapter`）；新增 `adapter`（LoRA / 控制向量，填文件/目录路径或 JSON 对象/数组，挂在当前模型条目上常开）、`terse`（Qwen Sharp 精简块，Qwen4 专属开关）、`late-edit-checkpoint`（晚改检查点，Mistral 5 Nano / Muse Glimmer 专用）；`spec`、`suffix-draft` 文案按 0.12.0 更新
   - `kv-disk` 校验与文案更新：0.12.0 起 KV 落盘支持 `kv=int8` 或 `fp16`（仍要求 `kv-resident` 明确填 ≥20480 的数字、单会话）；`kv-resident` 文案注明 `host` 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持（Qwen4 填 host 会被拒绝）

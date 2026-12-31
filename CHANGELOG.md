@@ -1,6 +1,11 @@
 # 更新日志 / Changelog
 
-## v1.6.0 — 2026-12-31
+## v1.6.0 — 2026-12-31（2027-01-01 启动提速修订重发）
+
+### 启动提速 / Startup speed
+- 网卡探测改 `GetAdaptersAddresses` 直读（2.8–3.3 s → 3.5–6.7 ms，不再启 PowerShell）；接管探测先以 `GetTcpTable2` 过滤监听端口再发 `/health`（6.05 s → 9.7 ms）；建窗前设定外观模式省去首次 2.8 s 重绘；PyInstaller 改 onedir 免去每次解包。实测 GUI 窗口出现 9.6 s → 3.6 s，`--selftest` 6.4 s → 1.5 s。
+- 注意：onedir 版 `BasaltDeck.exe` 需与 `_internal/` 同目录（便携包与 launcher-only 已包含）。
+
 
 适配 Basalt 0.12.0：参数表按 0.12.0 配置参考调整（删除 5 个 control-vector 参数，新增 `adapter` / `terse` / `late-edit-checkpoint`），补齐 Hy4.1-flash 模型预设。
 
