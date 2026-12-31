@@ -37,7 +37,7 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 
 - **参数页按模型族自适应**：切到 DeepSeek-V4.1 / Hy4 / Hy4.1 / Mistral 5 Nano / Muse Glimmer / Qwen3.8 / Gemma 4 / ERNIE / Inkling 2 等模型时，KV 量化、草稿器、投机窗口的下拉选项、参数适用性标注、校验规则与显存估算都按 0.12.0 官方文档自动切换，别名默认跟随模型族
 - **v1.6.0 新变化**：适配 Basalt 0.12.0（149 项官方参数：新增 `adapter` LoRA/控制向量、`terse` Qwen4 精简块、`late-edit-checkpoint`，移除 5 个 control-vector 旧参数；`kv-disk` 支持 `kv=fp16`；`kv-resident=host` 仅 Mistral 5 Nano / Muse Glimmer 1.5；模型预设新增 Hy4.1-flash 官方与 STQ 三档）
-- **v1.5.0 新变化**：适配 Basalt 0.11.0（149 项官方参数，含 `kv-disk`、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`）；引擎 `.venv` 依赖按 `pyproject.toml`/`uv.lock` 校验并自动补齐，不再因旧 `pillow 12.3.0` 被 0.11.0 拦下；「部署环境」页新增「修复依赖」按钮；修复失败启动后残留状态导致的误「接管」
+- **v1.5.0 新变化**：适配 Basalt 0.11.0（151 项官方参数，含 `kv-disk`、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`）；引擎 `.venv` 依赖按 `pyproject.toml`/`uv.lock` 校验并自动补齐，不再因旧 `pillow 12.3.0` 被 0.11.0 拦下；「部署环境」页新增「修复依赖」按钮；修复失败启动后残留状态导致的误「接管」
 - 单文件 `BasaltDeck.exe`（约 12 MB，PyInstaller onefile，无需安装 Python；Windows 10/11 x64）
 - 适配 Basalt 0.8.0 ~ 0.12.0；目标显卡 NVIDIA Blackwell（RTX 50 系，sm_120）
 - 无遥测、无账号；只有部署/下载/检查更新时访问你选择的源
@@ -99,16 +99,18 @@ Basalt 推理很快，但原生用起来要自己拼：下载引擎、配齐 CUD
 
 | 附件 | 大小 | 说明 |
 |---|---|---|
-| `BasaltDeck-1.5.0-portable-win64.zip` | 解压约 0.9 GB · zip 约 550 MB | **推荐**。解压即用：启动器 + Basalt 0.11.0 引擎 + CUDA 13 运行时（3 个 DLL）+ 自带 Python 3.13 运行时（`.venv` 锁定 pillow 13.0.0）。**不含模型**，首次使用到「模型下载」页下载需要的 `.basalt` |
-| `BasaltDeck-1.5.0-launcher-only.zip` | 约 12 MB | 只有启动器和文档。适合已经装好引擎/CUDA 的用户，或自行在「部署环境」页一键安装 |
-| `basalt-deck-v1.5.0-source.zip` | 约 0.14 MB | 启动器源码、spec、图标、文档、许可（不含引擎/CUDA/模型） |
+| `BasaltDeck-1.6.0-portable-win64.zip` | 解压约 0.9 GB · zip 约 513 MB | **推荐**。解压即用：启动器 + Basalt 0.12.0 引擎 + CUDA 13 运行时（3 个 DLL）+ 自带 Python 3.13 便携运行时（`.venv` 锁定 pillow 13.0.0，`home = .python`）。参数页按模型族自适应。**不含模型**，首次使用到「模型下载」页下载需要的 `.basalt` |
+| `BasaltDeck-1.6.0-launcher-only.zip` | 约 12 MB | 只有启动器和文档。适合已经装好引擎/CUDA 的用户，或自行在「部署环境」页一键安装 |
+| `basalt-deck-v1.6.0-source.zip` | 约 0.45 MB | 启动器源码、spec、图标、文档、许可（不含引擎/CUDA/模型） |
+
+以上附件来自 [v1.6.0 Release](https://github.com/yzwyo/BasaltDeck/releases/tag/v1.6.0)，校验和见 `SHA256SUMS.txt`。
 
 便携包的模型权重**不在包内**（Qwen4-35B-A3B 单模型约 26–35 GB），请在启动器里选择预设下载。
 下载与校验完成后会自动设为当前模型并生成配置。
 
 ## 快速开始
 
-1. 解压 `BasaltDeck-1.5.0-portable-win64.zip` 到任意目录。
+1. 解压 `BasaltDeck-1.6.0-portable-win64.zip` 到任意目录。
 2. 双击 `BasaltDeck.exe`。
 3. 打开「模型下载」→ 选预设（如 `Qwen4-35B-A3B-STQ-3.000bpw-16GB` 或官方 NVFP4）→ 刷新文件列表 → 选文件 → 开始下载。
 4. 下载完成后回到「运行参数」检查参数（默认已按 12 GB 显存场景给了一套保守值，可自行调整），点底部「启动」。
@@ -211,7 +213,7 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 
 - **Per-model-family parameter page**: selecting DeepSeek-V4.1 / Hy4 / Hy4.1 / Mistral 5 Nano / Muse Glimmer / Qwen3.8 / Gemma 4 / ERNIE / Inkling 2 automatically adapts the KV / drafter / spec choices, marks inapplicable settings, family-aware validation and VRAM estimate, and follows the family for the default API alias
 - **New in v1.6.0**: Basalt 0.12.0 support (149 official settings: `adapter` for LoRA / control vectors, `terse` for Qwen4, `late-edit-checkpoint`; five control-vector keys removed; `kv-disk` accepts `kv=fp16`; `kv-resident=host` for Mistral 5 Nano / Muse Glimmer 1.5 only; Hy4.1-flash presets added)
-- **New in v1.5.0**: Basalt 0.11.0 support (149 official settings, including `kv-disk`, `pool-spread`, `vision-cache-mib`, `conversation-cache-page-lock/park-mode`, `conversation-idle-seconds`, `reasoning-wrap-up`); the engine `.venv` is checked against `pyproject.toml`/`uv.lock` and repaired automatically (no more startup blocks from stale `pillow 12.3.0`); a **Repair dependencies** button in the Environment tab; stale state files no longer cause false "attached" status
+- **New in v1.5.0**: Basalt 0.11.0 support (151 official settings, including `kv-disk`, `pool-spread`, `vision-cache-mib`, `conversation-cache-page-lock/park-mode`, `conversation-idle-seconds`, `reasoning-wrap-up`); the engine `.venv` is checked against `pyproject.toml`/`uv.lock` and repaired automatically (no more startup blocks from stale `pillow 12.3.0`); a **Repair dependencies** button in the Environment tab; stale state files no longer cause false "attached" status
 - Single executable `BasaltDeck.exe` (~12 MB, PyInstaller onefile, no Python installation required; Windows 10/11 x64)
 - Supports Basalt 0.8.0 – 0.12.0; target GPU: NVIDIA Blackwell (RTX 50 series, sm_120)
 - No telemetry, no account; network access happens only when you deploy, download models or check for updates
@@ -273,16 +275,18 @@ so first-time users can get Qwen4-35B-A3B running without tripping over flags, p
 
 | Asset | Size | Description |
 |---|---|---|
-| `BasaltDeck-1.5.0-portable-win64.zip` | ~0.9 GB extracted, ~550 MB zip | **Recommended.** Ready to run: launcher + Basalt 0.11.0 engine + CUDA 13 runtime (3 DLLs) + bundled Python 3.13 runtime for `.venv` (locked `pillow 13.0.0`). **No models included** — download a `.basalt` pack in the app |
-| `BasaltDeck-1.5.0-launcher-only.zip` | ~12 MB | Launcher and docs only. For users who already have an engine/CUDA runtime, or who install them from the Environment tab |
-| `basalt-deck-v1.5.0-source.zip` | ~0.14 MB | Launcher source, PyInstaller spec, icon, docs and licenses (no engine/CUDA/models) |
+| `BasaltDeck-1.6.0-portable-win64.zip` | ~0.9 GB extracted, ~513 MB zip | **Recommended.** Ready to run: launcher + Basalt 0.12.0 engine + CUDA 13 runtime (3 DLLs) + bundled portable Python 3.13 runtime for `.venv` (`home = .python`, locked `pillow 13.0.0`). Parameter page adapts per model family. **No models included** — download a `.basalt` pack in the app |
+| `BasaltDeck-1.6.0-launcher-only.zip` | ~12 MB | Launcher and docs only. For users who already have an engine/CUDA runtime, or who install them from the Environment tab |
+| `basalt-deck-v1.6.0-source.zip` | ~0.45 MB | Launcher source, PyInstaller spec, icon, docs and licenses (no engine/CUDA/models) |
+
+Assets are from the [v1.6.0 Release](https://github.com/yzwyo/BasaltDeck/releases/tag/v1.6.0); checksums are in `SHA256SUMS.txt`.
 
 Model weights are **not** bundled (a Qwen4-35B-A3B pack is roughly 26–35 GB). Pick a preset in the Download tab;
 after the download and checksum pass, the launcher selects it and generates a ready-to-run profile.
 
 ## Quick start
 
-1. Extract `BasaltDeck-1.5.0-portable-win64.zip` anywhere.
+1. Extract `BasaltDeck-1.6.0-portable-win64.zip` anywhere.
 2. Run `BasaltDeck.exe`.
 3. Open **Model download** → choose a preset (e.g. `Qwen4-35B-A3B-STQ-3.000bpw-16GB` or the official NVFP4) → Refresh file list → select the file → Start.
 4. Check **Runtime parameters** (sensible conservative defaults for a 12 GB card are provided) and click **Start** at the bottom.
