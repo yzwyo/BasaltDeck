@@ -208,6 +208,7 @@ class Downloader(threading.Thread):
         self._speed = 0.0
         self._final_url = url
         self.ranged = True
+        self._fatal: str | None = None        # 工作线程的致命错误（别被「下载不完整」盖掉）
 
     # -- 回调工具 --
     def log(self, text: str):
@@ -248,21 +249,23 @@ class Downloader(threading.Thread):
             e = min(s + CHUNK, self.total) - 1
             chunks.append({"start": s, "end": e, "done": 0})
 
+        self.chunks = chunks
+        part_ok = self.part.exists() and self.part.stat().st_size == self.total
+        if not part_ok:
+            with open(self.part, "wb") as f:
+                f.truncate(self.total)
         st = {}
-        try:
-            st = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except Exception:
-            st = {}
+        if part_ok:
+            try:
+                st = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except Exception:
+                st = {}
         if self.ranged and st.get("total") == self.total and len(st.get("chunks") or []) == len(chunks):
             for c, old in zip(chunks, st["chunks"]):
                 c["done"] = max(0, min(int(old.get("done") or 0), c["end"] - c["start"] + 1))
             have = sum(c["done"] for c in chunks)
             if have:
                 self.log(f"[续传] 从 {have / 2**30:.2f} GiB 处继续（{have * 100 // self.total}%）")
-        self.chunks = chunks
-        if not self.part.exists() or self.part.stat().st_size != self.total:
-            with open(self.part, "wb") as f:
-                f.truncate(self.total)
         return True
 
     def _save_state(self, force: bool = False):
@@ -364,14 +367,25 @@ class Downloader(threading.Thread):
                 self.log(f"[重试] {type(e).__name__} {e}")
                 time.sleep(2)
 
+    def _guard(self, fn, *args):
+        """工作线程兜底：异常记进 _fatal 并让主循环停下，不把真正的原因吞成「下载不完整」。"""
+        try:
+            fn(*args)
+        except RangeIgnored as e:
+            self._fatal = f"源不支持断点续传：{e}"
+            self.cancelled.set()
+        except BaseException as e:          # noqa: BLE001
+            self._fatal = f"{type(e).__name__}: {e}"
+            self.cancelled.set()
+
     def run(self):
         try:
             if not self.prepare():
                 return
             if not self.ranged:
-                threads = [threading.Thread(target=self._worker_plain, daemon=True)]
+                threads = [threading.Thread(target=self._guard, args=(self._worker_plain,), daemon=True)]
             else:
-                threads = [threading.Thread(target=self._worker, args=(i,), daemon=True)
+                threads = [threading.Thread(target=self._guard, args=(self._worker, i), daemon=True)
                            for i in range(min(self.conns, len(self.chunks)))]
             for t in threads:
                 t.start()
@@ -382,6 +396,8 @@ class Downloader(threading.Thread):
                     for t in threads:
                         t.join(timeout=1.0)
                     self._save_state()
+                    if self._fatal:
+                        raise RuntimeError(self._fatal)
                     self.log("[已取消] 已下载部分保留，下次可继续")
                     return
                 with self._lock:
@@ -397,6 +413,8 @@ class Downloader(threading.Thread):
 
             for t in threads:
                 t.join()
+            if self._fatal:
+                raise RuntimeError(self._fatal)
             self._bytes = sum(c["done"] for c in self.chunks)
             self._report()
             if self._bytes < self.total:
@@ -408,6 +426,13 @@ class Downloader(threading.Thread):
             if not want:
                 self.log(f"[校验] sha256 = {got}")
             elif got != want:
+                # 校验失败说明 .part 已经损坏：连进度一起清掉，否则下次会「续传完成 → 又校验失败」死循环
+                for fp in (self.part, self.state_path):
+                    try:
+                        fp.unlink()
+                    except OSError:
+                        pass
+                self.log("[校验] sha256 不一致，已删除损坏的 .part 与进度，重下即可")
                 raise RuntimeError(f"sha256 不一致\n期望 {want}\n实际 {got}")
             else:
                 self.log("[校验] sha256 与仓库一致")

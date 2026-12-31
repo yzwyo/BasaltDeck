@@ -93,6 +93,8 @@ class Launcher(ctk.CTk):
         self.q: queue.Queue = queue.Queue()
         self.pvar: dict[str, tk.StringVar] = {}
         self._params_cache: dict[str, str] = {}
+        self._pw: dict[str, dict] = {}        # 参数控件登记：key → {widget, label, p}
+        self._family = "generic"              # 当前模型族（按模型文件名识别）
         if not PROFILES_FILE.exists() and self._seed_from_existing():
             pass
         self.card_gib = float(self.settings.get("card_gib") or 12.0)
@@ -309,6 +311,7 @@ class Launcher(ctk.CTk):
         self.v_model = tk.StringVar(value="")
         self.v_alias = tk.StringVar(value="qwen4")
         self.v_api = tk.StringVar(value="")
+        self.v_model.trace_add("write", lambda *_: self._schedule_family())
         self._row(mdl, "模型 .basalt", self.v_model, self._pick_model, width=340, row=1)
         self._row(mdl, "API 别名", self.v_alias, width=200, row=2)
         self._row(mdl, "API Key", self.v_api, width=240, row=3)
@@ -604,7 +607,11 @@ class Launcher(ctk.CTk):
         self.mem_var = tk.StringVar(value="显存估算：--")
         ctk.CTkLabel(left, textvariable=self.mem_var, font=self.f_label,
                      text_color=c["text"]).pack(anchor="w")
-        ctk.CTkLabel(left, text="留空/auto = 不写进配置，交给引擎按机器自己定；中文名下方小字是官方参数名（配置键），悬停看默认与说明",
+        self.family_var = tk.StringVar(value=C.family_summary(self._family))
+        ctk.CTkLabel(left, textvariable=self.family_var, font=self.f_small,
+                     text_color=c["accent"], anchor="w", justify="left",
+                     wraplength=820).pack(anchor="w")
+        ctk.CTkLabel(left, text="留空/auto = 不写进配置，交给引擎按机器自己定；中文名下方小字是官方参数名（配置键），悬停看默认与说明；选项与提示随当前模型族变化",
                      font=self.f_small, text_color=c["muted"]).pack(anchor="w")
 
         right = ctk.CTkFrame(top, fg_color="transparent")
@@ -624,6 +631,7 @@ class Launcher(ctk.CTk):
         self.adv_frames = []
         self._adv_specs = []
         self._adv_built = False
+        self._pw = {}
         show_adv = self.settings.get("show_adv") is True
         for gkey, gname in C.GROUPS.items():
             items = [p for p in C.PARAMS if p["group"] == gkey]
@@ -685,9 +693,11 @@ class Launcher(ctk.CTk):
                 f.grid_remove()
 
     def reset_official(self):
-        prof = C.official_profile(self.profile_cb.get().strip() or "官方默认")
-        prof["model"] = self.v_model.get().strip()
-        prof["alias"] = self.v_alias.get().strip() or "qwen4"
+        model = self.v_model.get().strip()
+        fam = C.family_key_of(model)
+        prof = C.official_profile(self.profile_cb.get().strip() or "官方默认", fam)
+        prof["model"] = model
+        prof["alias"] = self.v_alias.get().strip() or C.family_info(fam).get("alias") or "qwen4"
         prof["extra"] = {}
         idx = self._edit_idx
         if 0 <= idx < len(self.profiles):
@@ -695,36 +705,138 @@ class Launcher(ctk.CTk):
             self.profiles[idx] = prof
         self._apply_profile(prof)
         self.save_profiles()
-        self.log_line("[参数] 已恢复官方默认（留空 = 交给引擎；上下文仍保留当前值）")
+        self.log_line(f"[参数] 已按「{C.family_info(fam)['label']}」恢复官方默认（留空 = 交给引擎；上下文仍保留当前值）")
 
     def _norm_value(self, p, val) -> str:
-        """把配置里的值规整成界面显示值（空 → 该项默认；开关统一 on/off；非法候选回 auto）。"""
-        sval = str(val if val is not None else "").strip()
-        if sval == "":
-            sval = str(p.get("default", ""))
-        if p.get("kind") == "switch":
-            return "on" if sval.lower() in ("on", "1", "true", "yes") else "off"
-        choices = [str(x) for x in (p.get("choices") or [])]
-        if choices and sval not in choices:
-            sval = "auto" if p.get("auto") else (choices[0] if choices else sval)
-        return sval
+        """把配置里的值规整成界面显示值（按当前模型族：族不支持的值回落到该族默认）。"""
+        return C.normalize_value(p, val, getattr(self, "_family", "generic"))
+
+    def _schedule_family(self):
+        """模型路径编辑后防抖刷新模型族（避免每敲一个字就切一次选项）。"""
+        job = getattr(self, "_family_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._family_job = self.after(350, self._on_model_edit)
+
+    def _on_model_edit(self):
+        self._family_job = None
+        try:
+            self._describe_model()
+        except Exception:
+            pass
+
+    def _family_tip(self, p: dict, fam: str) -> str:
+        official = p.get("official") or ""
+        help_text = p.get("help") or ""
+        tip = (f"官方默认：{official}    " if official else "") + help_text
+        ok, note = C.param_applicable(p["key"], fam)
+        if note:
+            label = C.family_info(fam)["label"]
+            tip += f"\n【当前模型族：{label}】{'' if ok else '不适用 —— '}{note}"
+        return tip
+
+    def _style_param(self, key: str, rec: dict, fam: str) -> str:
+        """按模型族调一个参数格：裁剪下拉候选、切换占位、重绑悬停、标注不适用。返回提示日志。"""
+        c = self.c
+        p = rec["p"]
+        w = rec["widget"]
+        ok, note = C.param_applicable(key, fam)
+        try:
+            rec["label"].configure(text=p["label"] if ok else f"{p['label']}（不适用）",
+                                   text_color=c["text"] if ok else c["muted"])
+        except Exception:
+            pass
+        msg = ""
+        if p.get("kind") == "combo":
+            choices = C.param_choices(p, fam)
+            try:
+                w.configure(values=choices)
+            except Exception:
+                pass
+            var = self.pvar.get(key)
+            if var is not None and var.get() not in choices:
+                old = var.get()
+                nv = C.normalize_value(p, old, fam)
+                var.set(nv)
+                msg = f"[模型族] {C.family_info(fam)['label']}：{key}={old} 不适用，已改为 {nv}"
+        elif p.get("kind") != "switch":
+            try:
+                w.configure(placeholder_text=C.placeholder_for(key, fam))
+            except Exception:
+                pass
+        tip = self._family_tip(p, fam)
+        if tip:
+            try:
+                w.bind("<Enter>", lambda e, t=tip: self._tip(t))
+                w.bind("<Leave>", lambda e: self._tip(""))
+            except Exception:
+                pass
+        return msg
+
+    def _resolve_alias(self, alias: str, fam: str) -> str:
+        """别名自动跟随模型族：空值，或还是某个族的默认别名（如通用 qwen4）时，改成当前族的默认；
+        用户自己起的自定义别名不动；模型族认不出（generic）时也不动。"""
+        info = C.FAMILIES.get(fam, C.FAMILIES["generic"])
+        target = info.get("alias") or "qwen4"
+        cur = str(alias or "").strip()
+        if fam == "generic":
+            return cur or target
+        defaults = {str(v.get("alias") or "").lower() for v in C.FAMILIES.values()}
+        if not cur or (cur.lower() in defaults and cur.lower() != target.lower()):
+            return target
+        return cur
+
+    def _apply_family(self):
+        """按当前模型文件识别模型族：参数页的下拉选项、占位与「不适用」标注跟着变。"""
+        fam = C.family_key_of(self.v_model.get().strip())
+        changed = fam != getattr(self, "_family", None)
+        self._family = fam
+        try:
+            self.family_var.set(C.family_summary(fam))
+        except Exception:
+            pass
+        msgs = []
+        for key, rec in list(getattr(self, "_pw", {}).items()):
+            try:
+                m = self._style_param(key, rec, fam)
+                if m:
+                    msgs.append(m)
+            except Exception:
+                pass
+        if changed:
+            self.log_line(f"[模型族] {C.family_info(fam)['label']}")
+            if hasattr(self, "v_alias"):
+                old = self.v_alias.get().strip()
+                new = self._resolve_alias(old, fam)
+                if new != old:
+                    self.v_alias.set(new)
+                    self.log_line(f"[模型族] API 别名 {old or '（空）'} → {new}（可手动改；自定义别名不会被覆盖）")
+        for m in dict.fromkeys(msgs):
+            self.log_line(m)
+        if hasattr(self, "mem_var"):
+            self._schedule_mem()
 
     def _param_cell(self, parent, p, row, col):
         c = self.c
         key = p["key"]
+        fam = getattr(self, "_family", "generic")
         init = self._params_cache.get(key)
         if init is None:
-            init = self._norm_value(p, p.get("default", ""))
+            init = C.normalize_value(p, p.get("default", ""), fam)
         var = tk.StringVar(value=init)
         self.pvar[key] = var
         box = ctk.CTkFrame(parent, fg_color="transparent")
         box.grid(row=row, column=col, sticky="w", padx=(10, 4), pady=3)
-        ctk.CTkLabel(box, text=p["label"], font=self.f_small, text_color=c["text"],
-                     anchor="w", height=16).pack(anchor="w")
+        lbl = ctk.CTkLabel(box, text=p["label"], font=self.f_small, text_color=c["text"],
+                           anchor="w", height=16)
+        lbl.pack(anchor="w")
         ctk.CTkLabel(box, text=key, font=self.f_key, text_color=c["muted"],
                      anchor="w", height=13).pack(anchor="w")
         if p["kind"] == "combo":
-            w = ctk.CTkComboBox(parent, values=p.get("choices") or [""], variable=var,
+            w = ctk.CTkComboBox(parent, values=C.param_choices(p, fam) or [""], variable=var,
                                 height=30, corner_radius=8, font=self.f_small,
                                 fg_color=c["field"], border_color=c["border"],
                                 button_color=c["accent"], text_color=c["text"],
@@ -734,20 +846,13 @@ class Launcher(ctk.CTk):
                               width=46, progress_color=c["accent"], fg_color=c["border"],
                               button_color="#ffffff", font=self.f_small)
         else:
-            ph = C.PARAM_PLACEHOLDER.get(key) or "auto"
+            ph = C.placeholder_for(key, fam)
             w = ctk.CTkEntry(parent, textvariable=var, height=30, corner_radius=8, font=self.f_small,
                              placeholder_text=ph,
                              fg_color=c["field"], border_color=c["border"], text_color=c["text"])
         w.grid(row=row, column=col + 1, sticky="we", padx=(0, 14), pady=4)
-        official = p.get("official") or ""
-        help_text = p.get("help") or ""
-        tip = (f"官方默认：{official}    " if official else "") + help_text
-        if tip:
-            try:
-                w.bind("<Enter>", lambda e, t=tip: self._tip(t))
-                w.bind("<Leave>", lambda e: self._tip(""))
-            except Exception:
-                pass
+        self._pw[key] = {"widget": w, "label": lbl, "p": p}
+        self._style_param(key, self._pw[key], fam)
         var.trace_add("write", lambda *_: self._schedule_mem())
 
     def _tip(self, text: str):
@@ -939,15 +1044,18 @@ class Launcher(ctk.CTk):
             self._set_running(True, starting=self.starting)
 
     def _apply_profile(self, prof: dict):
-        """把 profile 灌进界面控件（不动 profile 列表）。"""
-        self.v_model.set(prof.get("model", ""))
-        self.v_alias.set(prof.get("alias", "qwen4"))
+        """把 profile 灌进界面控件（不动 profile 列表）。参数规整与别名默认都按模型族走。"""
+        model = str(prof.get("model") or "")
+        fam = C.family_key_of(model)
+        self.v_model.set(model)
+        self.v_alias.set(self._resolve_alias(prof.get("alias") or "", fam))
         params = prof.get("params") or {}
-        self._params_cache = {p["key"]: self._norm_value(p, params.get(p["key"], p.get("default", "")))
+        self._params_cache = {p["key"]: C.normalize_value(p, params.get(p["key"], p.get("default", "")), fam)
                               for p in C.PARAMS}
         for key, var in self.pvar.items():
             if key in self._params_cache:
                 var.set(self._params_cache[key])
+        self._apply_family()
         self._update_mem()
 
     # ------------------------------------------------------------- profile
@@ -1018,7 +1126,7 @@ class Launcher(ctk.CTk):
         prof = {
             "name": self.profile_cb.get().strip() or "未命名",
             "model": model,
-            "alias": self.v_alias.get().strip() or "qwen4",
+            "alias": self.v_alias.get().strip() or C.family_info(C.family_key_of(model)).get("alias") or "qwen4",
             "params": params,
             "extra": {},
         }
@@ -1112,8 +1220,10 @@ class Launcher(ctk.CTk):
 
     def _describe_model(self):
         c = self.c
+        self._apply_family()
+        fam = getattr(self, "_family", "generic")
         path = self._model_abs()
-        lines = []
+        lines = [f"模型族：{C.family_info(fam)['label']}　（「运行参数」页的下拉选项、占位与校验按该族裁剪）"]
         if path.is_file():
             st = path.stat()
             lines.append(f"文件：{path.name}")
@@ -1153,12 +1263,13 @@ class Launcher(ctk.CTk):
     # ------------------------------------------------------------- 校验
     def _update_mem(self):
         prof = self._collect_profile()
-        est = C.estimate_memory(prof, self.card_gib)
+        est = C.estimate_memory(prof, self.card_gib, self._env_paths()["models_dir"])
         self.mem_var.set(
             f"显存 ≈ {est['vram']:.1f} / {est['card']:.1f} GiB"
             f"（权重 {est['vram'] - est['kv'] - est['vision']:.1f} + KV {est['kv']:.2f}"
             f" + 视觉 {est['vision']:.1f}）"
-            f"   内存 ≈ {est['ram']:.1f} GiB   ctx={est['ctx']}  槽={est['slots']}")
+            f"   内存 ≈ {est['ram']:.1f} GiB   ctx={est['ctx']}  槽={est['slots']}"
+            f"   [权重按 {C.family_info(est.get('family', 'generic'))['label']} 粗估]")
 
     def _schedule_mem(self):
         if getattr(self, "_mem_job", None):
@@ -1784,7 +1895,9 @@ class Launcher(ctk.CTk):
         self.bench_out.configure(state="normal")
         self.bench_out.delete("1.0", "end")
         self.bench_out.configure(state="disabled")
-        self.bench = B.ShortBench(self.current_port, self.v_alias.get().strip() or "qwen4",
+        self.bench = B.ShortBench(self.current_port,
+                                 self.v_alias.get().strip()
+                                 or C.family_info(getattr(self, "_family", "generic")).get("alias") or "qwen4",
                                  self.v_prompt.get(), int(self.v_max_tokens.get() or 512),
                                  int(self.v_runs.get() or 1), api_key=self.v_api.get().strip(),
                                  on_row=lambda r: self.q.put(("bench_row", r)),

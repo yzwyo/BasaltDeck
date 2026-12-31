@@ -2,9 +2,15 @@
 
 给 Basalt 用的模型启动管理器。双击 `BasaltDeck.exe` 即用，配置/状态都存在本目录（便携）。
 
-- 版本：v1.5.0 · 签名 yzwyo（适配 Basalt 0.8.0 ~ 0.11.0）
+- 版本：v1.6.0 · 签名 yzwyo（适配 Basalt 0.8.0 ~ 0.12.0）
 - 打包：PyInstaller 单文件，12 MB，无需安装 Python
 - 依赖：引擎与 CUDA 13 运行时都能在「部署环境」页**一键下载安装**，不依赖系统里装没装 CUDA
+- v1.6.0 更新（适配 Basalt 0.12.0）：
+  - **参数页按模型族自适应**（Qwen4 / DeepSeek-V4.1-Flash / Hy4 / Hy4.1 / Qwen3.8-Flash-Next / Qwen3.8-27B / Qwen3.6 / Gemma 4 / ERNIE-5.5 / Inkling 2 Mini / Mistral 5 Nano / Muse Glimmer 1.5，认不出的模型按「通用」全部放行）：切换模型时，**KV 量化 / 草稿器 / 投机窗口**的下拉候选按 0.12.0 官方文档裁剪（DeepSeek 只有 `fp8`/`fp16`、Mistral 5 Nano 只有 `fp8`/`int8`、只有 Qwen4 与 Flash-Next 能选草稿器……），族不接受的旧值自动回落到该族默认；不适用的参数在名字后标「（不适用）」、悬停写明原因；`kv-resident` 的占位与规则跟着变（Mistral 只能填 `host`、Muse Glimmer 可填 `host`/`auto`、DeepSeek/Hy4 不支持）；`校验` 按族拦错（KV 取值、草稿器、rope/yarn、kv-resident、专属参数），`显存估算` 的权重按模型查表、KV 字节按族取；API 别名若还是通用默认 `qwen4` 会自动跟随模型族（自己起的别名不动）；不适用的参数不再写进配置
+  - 参数表按 0.12.0 配置参考调整（共 149 项）：移除 5 个已删除的 control-vector 参数（`control-vector`、`control-vector-scaled`、`control-vector-layer-range`、`cvec-mode`、`cvec-dir`，0.12.0 起统一改用 `adapter`）；新增 `adapter`（LoRA / 控制向量，填文件/目录路径或 JSON 对象/数组，挂在当前模型条目上常开）、`terse`（Qwen Sharp 精简块，Qwen4 专属开关）、`late-edit-checkpoint`（晚改检查点，Mistral 5 Nano / Muse Glimmer 专用）；`spec`、`suffix-draft` 文案按 0.12.0 更新
+  - `kv-disk` 校验与文案更新：0.12.0 起 KV 落盘支持 `kv=int8` 或 `fp16`（仍要求 `kv-resident` 明确填 ≥20480 的数字、单会话）；`kv-resident` 文案注明 `host` 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持（Qwen4 填 host 会被拒绝）
+  - 模型仓库与预设新增 Hy4.1-flash：官方 `jesdga/Hy4.1-flash-Basalt`（NVFP4）与社区 `florian862-art/Hy4.1-flash-STQ-Basalt`（STQ 4.000 / 3.500 / 3.000 bpw）
+  - 适配 Basalt 0.12.0 引擎：`basalt-v0.12.0-windows-x64`；`.basalt` 格式与配置格式仍为 v2，现有模型包与 profile 无需改动
 - v1.5.0 更新（适配 Basalt 0.11.0）：
   - 参数表补齐 0.11.0 新增 7 项（共 151 项）：`kv-disk`（KV 流式落盘目录，需 kv=int8 + kv-resident≥20480 显式数字 + 单会话，校验会提前提示）、`pool-spread`（无会话请求按负载分流）、`vision-cache-mib`（视觉编码缓存 `MiB`）、`conversation-cache-page-lock`（停放对话锁页）、`conversation-cache-park-mode`（停放写盘方式 auto/stream/image）、`conversation-idle-seconds`（空闲会话过期秒数）、`reasoning-wrap-up`（思考收束句式 model/bare）
   - 文案按 0.11.0 更新：`gpu-mode=tensor` 已支持 Qwen4-35B-A3B 与 Mistral 5 Nano 两张卡（其它模型仍拒绝）；`prompt-cache-every` 默认改为 0（关）；`drafter`、`spec` 默认说明按 0.11.0 配置参考更新
@@ -77,15 +83,16 @@
   各实测 1 MiB 速度，再用最快的线路多连接下载，失败自动换下一条（实测直连 38 KB/s、ghfast 129 KB/s → 选 ghfast）。
 - 路径状态实时显示：`✓ 已安装（0.11.0）`、`✓ 已有 3 个 CUDA 13 DLL`；若 `.venv` 依赖与引擎 `pyproject.toml` 不符会黄色告警，并可用旁边的「**修复依赖**」按钮自动补齐。
 
-**3. 运行参数**（常用 13 项 + 高级 138 项，共 151 项，覆盖 Basalt 0.8.0 ~ 0.11.0 官方配置参考）
+**3. 运行参数**（常用 13 项 + 高级 136 项，共 149 项，覆盖 Basalt 0.8.0 ~ 0.12.0 官方配置参考；**下拉选项与提示按当前模型族自适应**）
 - 常用：显卡编号、上下文长度、KV 量化、KV 常驻层、并发槽位、专家缓存、n-gram 表读取、投机窗口、草稿器、端口、监听地址、API Key、视觉
-- 每个中文名下方的小字是**官方参数名（配置键）**；悬停显示「官方默认：…」与说明；开关类用开关控件
+- 顶部一行显示**当前模型族**及该族的 KV 可选 / 草稿器 / KV 常驻层规则（按模型文件名识别，选不同模型自动切）
+- 每个中文名下方的小字是**官方参数名（配置键）**；悬停显示「官方默认：…」与说明；开关类用开关控件；不适用的参数名后标「（不适用）」，悬停写明「仅 XX」或「该模型不支持」
 - 右上「高级参数」开关展开 9 组分类（显存与多卡 12 · 上下文与 KV 16 · 专家缓存与内存 16 · 草稿/预填充/投机 11 · 服务接口与开关 32 · 对话缓存 19 · 采样与思考 26 · 视觉与多模态 8 · 实验与模型专用 11）；高级控件延迟到窗口显示后才创建，不拖慢启动
-- 0.8.0 语义变化：`KV 池下限 kv-pool` 现在是 auto/on（随对话伸缩，默认不写）/ full（每槽按整个上下文预分配）/ token 数字（如 262144、300k、1M），填 off/false 会启动失败；`kv` 的 Qwen4 选项不含 `q4_0`（0.8.0 已移除）；`草稿器 drafter` 有 auto/dmtp/dflash2/mtp，单卡默认 dflash2（pack 带 dmtp 段时为 dmtp）；0.11.0 新增 `kv-disk`（Qwen4 流式 INT8 K/V 落盘，要求 kv=int8、kv-resident 明确 ≥20480、max-running=1）、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`；`gpu-mode=tensor` 0.11.0 起支持 Qwen4-35B-A3B / Mistral 5 Nano 两张卡；`prompt-cache-every` 默认 0（关）
+- 0.8.0 语义变化：`KV 池下限 kv-pool` 现在是 auto/on（随对话伸缩，默认不写）/ full（每槽按整个上下文预分配）/ token 数字（如 262144、300k、1M），填 off/false 会启动失败；`kv` 的 Qwen4 选项不含 `q4_0`（0.8.0 已移除）；`草稿器 drafter` 有 auto/dmtp/dflash2/mtp，单卡默认 dflash2（pack 带 dmtp 段时为 dmtp）；0.11.0 新增 `kv-disk`（Qwen4 流式 INT8 K/V 落盘，要求 kv=int8、kv-resident 明确 ≥20480、max-running=1）、`pool-spread`、`vision-cache-mib`、`conversation-cache-page-lock/park-mode`、`conversation-idle-seconds`、`reasoning-wrap-up`；`gpu-mode=tensor` 0.11.0 起支持 Qwen4-35B-A3B / Mistral 5 Nano 两张卡；`prompt-cache-every` 默认 0（关）；0.12.0 移除 5 个 control-vector 参数（改用 `adapter`）、新增 `adapter` / `terse` / `late-edit-checkpoint`，`kv-disk` 起支持 `kv=fp16`，`kv-resident=host` 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持
 - 官方文档里的「Flash-Next」指 `qwen4exp` 引擎，同样运行 Qwen4——标「Flash-Next」的参数对 Qwen4 同样适用；仅 DeepSeek / Inkling 的专用项归在「实验与模型专用」
 - **留空/`auto` 就不写进配置**，交给引擎按机器自己定；每个输入框的灰字就是官方默认
-- 「官方默认」按钮：整份参数回到引擎默认（上下文仍保留当前值，避免掉到 8192）
-- 顶部显存估算按本机实测外推（nvfp4 + 131072 = 1.0 GiB KV，权重 13.2 GiB），只是参考值
+- 「官方默认」按钮：整份参数回到引擎默认（上下文仍保留当前值，避免掉到 8192；KV 量化取该族默认：Qwen4 仍为 nvfp4、DeepSeek/ERNIE/Mistral 为 fp8、Hy4/Flash-Next 为 fp16）
+- 顶部显存估算按模型族粗估：**权重**按模型文件名查表（如 Qwen4 STQ-4.000 = 23.5 GiB、DeepSeek-V4.1 = 242 GiB、Hy4.1 STQ-4.000 = 78.2 GiB），未知模型按文件大小 × 族系数；**KV** 按该族每 token 字节（Qwen4 按本机实测标定，DeepSeek fp8 920 B/位置、Hy4 fp16 14.6 KB…），只是参考值
 - 「校验」会提示（按官方文档口径 + 本机实测）：
   - 路径不存在；`0.0.0.0` 监听却没设 API Key；显存/内存估算过满
   - 多卡没填多卡模式 / 单卡却填了多卡模式；`dflash2` 用在 `split`

@@ -374,8 +374,14 @@ def install_engine(asset: dict, dest: Path, log, progress, conns: int = 12,
     extract_dir.mkdir(parents=True, exist_ok=True)
     log(f"[引擎] 解压到临时目录…")
     with zipfile.ZipFile(zip_path) as z:
-        z.extractall(extract_dir)
         names = z.namelist()
+        # 防越界路径（zip-slip）：条目必须落在 extract_dir 里才允许解压
+        base_res = extract_dir.resolve()
+        for n in names:
+            tgt = (extract_dir / n).resolve()
+            if tgt != base_res and base_res not in tgt.parents:
+                raise RuntimeError(f"压缩包含越界路径，拒绝解压：{n}")
+        z.extractall(extract_dir)
     tops = {n.split("/")[0] for n in names if n.strip() and not n.startswith("__MACOSX")}
     root = extract_dir
     if len(tops) == 1:

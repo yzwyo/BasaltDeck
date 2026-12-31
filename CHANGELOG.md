@@ -1,5 +1,33 @@
 # 更新日志 / Changelog
 
+## v1.6.0 — 2026-12-31
+
+适配 Basalt 0.12.0：参数表按 0.12.0 配置参考调整（删除 5 个 control-vector 参数，新增 `adapter` / `terse` / `late-edit-checkpoint`），补齐 Hy4.1-flash 模型预设。
+
+### 按模型族自适应参数页 / Per-model-family parameter page
+- 参数页不再是一张静态全量表：按模型文件名识别 **13 个族**（Qwen4 / DeepSeek-V4.1-Flash / Hy4 / Hy4.1 / Qwen3.8-Flash-Next / Qwen3.8-27B / Qwen3.6 / Gemma 4 / ERNIE-5.5 / Inkling 2 Mini / Mistral 5 Nano / Muse Glimmer 1.5 / 通用），切模型时自动切换：
+  - **KV 量化 / 草稿器 / 投机窗口**下拉候选按 0.12.0 官方文档裁剪：DeepSeek 只有 `fp8`/`fp16`、Hy4 还有 `f32`、Mistral 5 Nano 只有 `fp8`/`int8`、只有 Qwen4 与 Flash-Next 能选草稿器（dmtp/dflash2/mtp、flash2/mtp）；族不接受的旧值自动回落到该族默认并在日志写明；
+  - 41 项按模型限定的参数（`terse`、`rope-*`/`yarn-*`、`vram-elastic`、`prefill`、`ples`、`draft-experts`、`adapter` …）在不适用的模型上标「（不适用）」并悬停说明，且不再写进配置；
+  - `校验` 按族拦错：KV 取值不对、草稿器不可设/取值不对、`kv-resident` 规则（数字 N / 仅 `host` / `host`+`auto` / 不支持）、DeepSeek 拒绝 `rope-*`/`yarn-*`、`Qwen3.8-27B` 的 `nvfp4+kv-resident`；`spec` 上限按族（Mistral 4、Muse/Qwen3.8-27B 16、其余 8）；
+  - `显存估算` 按族：权重按模型查表（Qwen4 STQ-4.000 23.5 GiB / DeepSeek-V4.1 242 GiB / Hy4.1 STQ-4.000 78.2 GiB…，未知按文件大小 × 族系数），KV 字节按族（DeepSeek fp8 920 B/位置、Hy4 fp16 14.6 KB…）；
+  - `API 别名` 若仍是通用默认 `qwen4` 自动跟随模型族（deepseek / hy41 / mistral5…），自定义别名不动；
+  - `kv-resident=host` 不再被整数转换静默吞掉；Muse Glimmer 的 `kv-resident=auto` 按字面写入。
+- **顺带修复**：下载器 `.part` 缺失时不再误用旧续传进度；sha256 不一致时清掉损坏 `.part` 与进度避免死循环；工作线程异常不再被「下载不完整」盖掉真实原因；引擎包解压前做 zip-slip 越界检查。
+- **验证**：配置层单测 67/67、GUI 层 45/45、下载器 9/9；现有三份 Qwen4 profile 生成的运行配置与 `run\*.json` 逐字段一致。
+
+### 新增与调整 / Added & Changed
+- 参数表 **151 → 149 项**（9 组；常用 13 + 高级 136）：移除 0.12.0 已删除的 `control-vector`、`control-vector-scaled`、`control-vector-layer-range`、`cvec-mode`、`cvec-dir`；新增 `adapter`（LoRA / 控制向量；填文件/目录路径或 JSON 对象/数组，挂当前模型条目常开；相对路径按启动器目录解析）、`terse`（Qwen Sharp 精简块，Qwen4 专属开关，默认关）、`late-edit-checkpoint`（晚改检查点，Mistral 5 Nano / Muse Glimmer 专用，默认关）。
+- `kv-disk` 文案与校验同步 0.12.0：支持 `kv=int8` 或 `fp16`（仍要求 `kv-resident` 明确 ≥20480、单会话）；`kv-resident` 注明 `host` 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持（Qwen4 填 host 报错）；`spec`、`suffix-draft` 文案按 0.12.0 更新。
+- 模型仓库与预设新增 Hy4.1-flash：`jesdga/Hy4.1-flash-Basalt`（NVFP4）与 `florian862-art/Hy4.1-flash-STQ-Basalt`（STQ 4.000 / 3.500 / 3.000 bpw）。
+- 0.12.0 的 `.basalt` 格式与配置格式仍为 v2，现有模型包与 profile 无需修改；已删除的 5 个旧参数默认不写入配置，不会触发引擎拒绝。
+
+### 验证 / Verified
+- Basalt `0.12.0`：`basalt doctor` / `basalt config check` 对现有三份配置与含 `adapter`/`terse`/`late-edit-checkpoint` 的测试配置通过。
+- `BasaltDeck.exe` 重打包 v1.6.0，`--selftest PASS`；用 0.12.0 实启 `Qwen4-STQ-3.000-16G` 成功并完成停止 / 立刻重启 / 重开接管 / 删 state 兜底接管测试。
+- 旧版备份：`E:\test\备份\BasaltDeck_v1.5.0_before_v012_adapt_20261231_2326\`。
+
+---
+
 ## v1.5.0 — 2026-12-25（修订包 / 2026-12-25 17:20 重发）
 
 适配 Basalt 0.11.0，修复引擎 `.venv` 依赖版本与接管状态问题，补齐 0.11.0 官方新增参数。

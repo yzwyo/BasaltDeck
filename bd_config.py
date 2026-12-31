@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""BasaltDeck · 配置单一数据源 v1.5.0（对照 Basalt 0.11.0 配置参考）
+"""BasaltDeck · 配置单一数据源 v1.6.0（对照 Basalt 0.12.0 配置参考）
 
 PARAMS 一张表同时驱动：界面控件、帮助文字、官方默认提示、basalt_config.json 生成、校验规则。
 加一个参数只改这一处。
@@ -11,7 +11,7 @@ PARAMS 一张表同时驱动：界面控件、帮助文字、官方默认提示�
         auto="literal" → 引擎本身接受 "auto"，原样写进配置
         auto="omit"    → 不指定，交给引擎按机器自动选（写配置时跳过该键）
 
-Basalt 配置形态（0.8.0 ~ 0.11.0，version 2）：
+Basalt 配置形态（0.8.0 ~ 0.12.0，version 2）：
     { "version": 2,
       "models": [ { "model": "x.basalt", "alias": "qwen4", "kv": "nvfp4", ... } ],
       "server": { "host": "127.0.0.1", "port": 8080 } }
@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 
 APP_NAME = "BasaltDeck"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 SIGNATURE = "yzwyo"
 REPO_URL = "https://github.com/yzwyo/BasaltDeck"
 
@@ -108,13 +108,16 @@ PARAMS = [
        default="131072", official="8192",
        help="官方默认 8192，最大 1,048,576。官方 Qwen4 示例：16GB 卡 + nvfp4 用 262144；12GB 卡用 131072；越大 KV 越占显存"),
     _p("kv", "KV 量化", "ctx", kind="combo", adv=False,
-       choices=["nvfp4", "int8", "fp16", "k8v4", "k8v5"], default="nvfp4",
-       official="模型自带（Qwen4 为 fp16；官方推荐 int8）",
-       help="KV 存储精度。官方 Qwen4：nvfp4 约 7.0 KB/token 最省、int8 约 11.8 KB/token 约为 fp16 一半（官方推荐）、fp16 最高；k8v4/k8v5 在 Qwen4 上官方未测；k8v4 不能与 KV 常驻层同用，k8v5 每格固定单卡；0.8.0 起 Qwen4 移除了 q4_0"),
+       choices=["auto", "int8", "nvfp4", "fp16", "fp8", "k8v4", "k8v5", "f32"], default="auto",
+       official="模型自带（Qwen4 为 fp16、官方推荐 int8；DeepSeek/ERNIE/Mistral 默认 fp8；Hy4/Flash-Next 默认 fp16）",
+       help="KV 存储精度。各模型只接受自己的取值，填别的会被引擎拒绝（界面会按模型族裁剪下拉选项）；auto = 不写，交给模型自带。"
+            "Qwen4：nvfp4 约 7.0 KB/token 最省、int8 约 11.8 KB/token 约为 fp16 一半（官方推荐）、fp16 最高；k8v4/k8v5 在 Qwen4 上官方未测；"
+            "DeepSeek 只接受 fp8（默认，920 B/位置）/ fp16（3,200 B/位置）；Hy4 还有 f32；0.8.0 起 Qwen4 移除了 q4_0"),
     _p("kv-resident", "KV 常驻层", "ctx", kind="int", adv=False,
        official="0（全部 KV 常驻显存，最快）",
        help="常驻显存的 KV 单元数（cells），其余放锁页内存、解码时经 PCIe 流式读取；"
             "Qwen4 最小 20480（实测填更小会被引擎钳到 20480）；0/auto = 全部驻显存（最快）；"
+            "0.12.0 的 host 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持（Qwen4 填 host 会报错）；"
             "官方实测：nvfp4 流式 32K 结构化约 −2%，128K/500K 比全驻显存慢 7–9%；k8v4 不支持流式，k8v5 每格固定单卡"),
     _p("max-running", "并发槽位", "ctx", kind="int", adv=False, default="1", official="1",
        help="同时处理的请求数 1–64。越多 batch 窗口越大、越吃显存"),
@@ -126,8 +129,9 @@ PARAMS = [
             "0.8.0 已移除 off/false/--no-kv-pool，填 off/false 会被引擎拒绝"),
     _p("kv-disk", "KV 落盘目录", "ctx", kind="str", auto="omit",
        official="关（留空/auto = 不落盘）",
-       help="0.11.0：Qwen4 与 Flash-Next 把流式 INT8 K/V 块写到该目录（无缓冲 DirectFile I/O），"
-            "显存只留常驻槽和小暂存环；要求 KV 量化=int8、KV 常驻层填明确的 ≥20480 数字、单个活动对话；"
+       help="0.11.0 起：Qwen4 与 Flash-Next 把流式 K/V 块写到该目录（无缓冲 DirectFile I/O），"
+            "显存只留常驻槽和小暂存环；0.12.0 起 KV 量化支持 int8 或 fp16；"
+            "要求 KV 常驻层填明确的 ≥20480 数字、单个活动对话；"
             "官方实测 macOS/RTX 5070 Ti：长上下文省锁页内存，但超出常驻槽部分 decode 会慢 6–11%"),
     _p("stall-seconds", "卡死超时 秒", "ctx", kind="int", official="60（0 = 永不）",
        help="请求心跳（token/预填充块/verify 窗口）停这么久就结束引擎让服务重启；"
@@ -194,15 +198,18 @@ PARAMS = [
 
     # ================= 草稿、预填充与投机 =================
     _p("spec", "投机窗口", "draft", kind="combo", adv=False, auto="omit",
-       choices=["auto", "0", "2", "3", "4", "5", "6", "8"], default="auto",
+       choices=["auto", "0", "2", "3", "4", "5", "6", "8", "16", "32"], default="auto",
        official="8（MTP/Qwen4；Mistral 5 Nano 4；DeepSeek/Hy4 6–8；Qwen3.8-27B/Muse 16；无草稿器 0）",
-       help="一次验证最多几个 token，0/1 = 关闭投机。官方 0.11.0：Qwen4 默认 8（DFlash2/MTP 都是）；"
-            "Mistral 5 Nano 4；DeepSeek DSpark / Hy4 DFly2 8（--suffix-draft 0 时 6）；Qwen3.8-27B、Muse Glimmer 1.5 30B 16；无草稿器 0"),
+       help="一次验证最多几个 token，0/1 = 关闭投机。官方 0.12.0：Qwen4 默认 8（DFlash2/MTP 都是）；"
+            "Mistral 5 Nano 4；DeepSeek DSpark / Hy4 DFly2 8（--suffix-draft 0 时 6）；Qwen3.8-27B、Muse Glimmer 1.5 30B 16"
+            "（Qwen3.8-27B 配 UBTree 草稿器可到 32）；无草稿器 0。下拉选项按模型族裁剪"),
     _p("drafter", "草稿器", "draft", kind="combo", adv=False, auto="omit",
        choices=["auto", "dmtp", "dflash2", "mtp"], default="auto",
-       official="单卡/peer 有 dmtp 段时 dmtp，否则 dflash2；分层多卡 mtp",
-       help="dmtp = MTP 起草首 token + DFlash2 块起草其余（单卡默认，若 pack 带该段）；"
-            "dflash2 = 块草稿器（单卡快，不支持分层多卡）；mtp = 多 token 预测；auto = 引擎按卡数与 pack 选（官方默认）。dmtp/dflash2 都不能配 split"),
+       official="单卡/peer 有 dmtp 段时 dmtp，否则 dflash2；分层多卡 mtp（仅 Qwen4-35B-A3B 与 Flash-Next 有这个选项）",
+       help="仅 Qwen4-35B-A3B（dmtp/dflash2/mtp）与 Qwen3.8-Flash-Next（dflash2/mtp）有 --drafter；"
+            "其它模型的草稿器由引擎按 pack 自动选（DeepSeek/ERNIE = DSpark、Hy4 = DFly2/DFly2.1、Gemma 4 = assistant、"
+            "Mistral 5 Nano = MTP、Muse Glimmer = DFlash 2）。dmtp = MTP 起草首 token + DFlash2 块起草其余；"
+            "dflash2 = 块草稿器（单卡快，不支持分层多卡）；mtp = 多 token 预测；auto = 引擎按卡数与 pack 选（官方默认）"),
     _p("mtp-window", "MTP 窗口", "draft", kind="int",
        official="32768（0 = 全部）", help="MTP 草稿器只看最后 N 个单元；0 = 全部。用 dflash2 时无效"),
     _p("mtp-max-t", "MTP 窗口上限", "draft", kind="int", official="0（= spec）",
@@ -217,7 +224,7 @@ PARAMS = [
        help="新的 prompt 片段至多这么多 token 时走解码窗口读（qwen4exp 通用）"),
     _p("suffix-draft", "后缀查找投机", "draft", kind="int",
        official="3（0 = 只用草稿器）",
-       help="从之前重复过的 ≥N token 片段填草稿窗口（0.8.0：除 GLM 外所有模型）；索引吃主机内存（262144 上下文每槽约 64 MiB）"),
+       help="从之前重复过的 ≥N token 片段填草稿窗口（0.12.0：除 GLM、Mistral 5 Nano、Muse Glimmer 1.5 外所有模型）；索引吃主机内存（262144 上下文每槽约 64 MiB）"),
     _p("relaxed-drafting", "宽松草稿采样", "draft", kind="str",
        official="关（可填 true 或 0–1 阈值）",
        help="会改变输出：采样时保留模型概率 ≥P 的草稿；贪心/logit_bias/JSON/工具调用仍精确（qwen4exp 通用）"),
@@ -412,6 +419,9 @@ PARAMS = [
        help="KoboldCpp 平滑因子；需 top_k 1–64 且开「扩展采样器」"),
     _p("smoothing-curve", "平滑曲线", "smp", kind="float", where="server", official="1（开启平滑后的默认曲线）",
        help="KoboldCpp 平滑曲线（1 = 默认线性-三次）；需 top_k 1–64 且开「更多采样器」"),
+    _p("terse", "Qwen Sharp 精简块", "smp", kind="switch", default="off", official="off",
+       help="0.12.0：仅 Qwen4。给没有自己设置 chat_template_kwargs.terse 的请求追加 Qwen Sharp terse block，"
+            "回答更简短直接（请求自带的 terse 值优先）；会改变输出风格，按需开启"),
 
     # ================= 视觉与多模态 =================
     _p("vision", "视觉", "vis", kind="combo", adv=False,
@@ -437,17 +447,16 @@ PARAMS = [
        official="off", help="把本机发出的请求也按远程处理（统一走图片主机/目录白名单）"),
 
     # ================= 实验与模型专用 =================
-    _p("control-vector", "控制向量文件", "misc", kind="str", official="关",
-       help="qwen4exp 通用：残差流控制向量文件（scale 1）"),
-    _p("control-vector-scaled", "多控制向量", "misc", kind="str", official="关",
-       help="qwen4exp 通用：多个控制向量 FILE:SCALE[,...]"),
-    _p("control-vector-layer-range", "控制向量层范围", "misc", kind="str",
-       official="全部层（1 到最后一层）", help="生效层范围，如 1 20（含端点）"),
-    _p("cvec-mode", "控制向量模式", "misc", kind="combo",
-       choices=["auto", "add", "project"], default="auto", official="add",
-       help="add: h += s·v；project: h -= s·(h·v)·v"),
-    _p("cvec-dir", "控制向量方向", "misc", kind="str", official="per-layer",
-       help="per-layer 每层用自己的方向；single:L 全用第 L 层"),
+    _p("adapter", "适配器（LoRA / 控制向量）", "misc", kind="str", official="关（不加载适配器）",
+       help="0.12.0：Qwen4 等 5 个模型支持把 LoRA 或控制向量挂在底座旁（不用第二份模型副本）。"
+            "填文件/目录路径（PEFT 目录、LoRA GGUF、控制向量 GGUF；相对路径按启动器目录解析），"
+            "或填 JSON 对象/数组（如 {\"file\": \"x.gguf\", \"scale\": 0.8, \"mode\": \"project\", "
+            "\"layers\": [12, 29], \"decode-only\": true}）。该配置条目会常开此适配器（单一模型名）；"
+            "要底座与多个适配器各自独立模型名并行，需直接编辑运行配置。"
+            "注意：STQ/EXL3 模型拒绝修改 routed experts 的 LoRA 因子；带适配器请求通常慢 5–15%"),
+    _p("late-edit-checkpoint", "晚改检查点", "misc", kind="switch", default="off", official="off",
+       help="0.12.0：为长文本读入末尾附近的修改保存一个更早的边界（仅 Mistral 5 Nano / Muse Glimmer，需单槽，"
+            "且要求有备用检查点、未启用 RAM/磁盘对话层）"),
     _p("draft-vocab", "草稿词表文件", "misc", kind="str",
        official="内置 data/draft-vocab/inkling2-dflash2.txt",
        help="仅 Inkling 2 Mini：DFlash2 草稿器打分的词表；none = 全词表"),
@@ -489,6 +498,401 @@ NUMERIC_COMBO = {"max-context", "spec", "kv-resident", "max-running", "expert-ca
                  "video-max-tokens", "prefill", "resident-budget-gib", "health-loading",
                  "draft-experts", "answer-room"}
 
+# ================================================================ 模型族（Basalt 0.12.0 逐模型差异）
+# 依据 0.12.0 的 docs/configuration/basalt_config.schema.json 与 docs/models/*.md：
+#   * kv          —— 每个模型只接受自己的取值（schema 原文：A model refuses another model's values）
+#   * drafter     —— 只有 Qwen4-35B-A3B（dmtp/dflash2/mtp）与 Qwen3.8-Flash-Next（dflash2/mtp）有 --drafter；
+#                    其它模型的草稿器由引擎按 pack 自动选（DeepSeek/ERNIE = DSpark、Hy4 = DFly2/DFly2.1、……）
+#   * kv-resident —— Qwen4 / Flash-Next / Qwen3.8-27B 填数字 N；Mistral 5 Nano 只接受 host；
+#                    Muse Glimmer 接受 host/auto；其余模型不支持
+#   * 专属参数    —— 见下方 PARAM_MODELS（terse 仅 Qwen4、rope/yarn 仅 Flash-Next / Qwen3.8-27B ……）
+# kv_bytes = 每 token 的 KV 估算字节（官方文档表 + Qwen4 本机实测标定）；weights_ratio = 未知文件的加载权重 ≈ 文件大小 × 系数
+FAMILIES: dict[str, dict] = {
+    "qwen4": {
+        "label": "Qwen4-35B-A3B", "alias": "qwen4",
+        "match": ("qwen4", "qwen-4", "qwen 4"),
+        "kv": ["nvfp4", "int8", "fp16", "k8v4", "k8v5"], "kv_default": "fp16", "kv_reset": "nvfp4",
+        "drafter": ["dmtp", "dflash2", "mtp"],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "number", "resident_min": 20480,
+        "kv_bytes": {"nvfp4": 8192, "int8": 16384, "fp16": 32768, "k8v4": 6144, "k8v5": 7168},
+        "weights_ratio": 0.78,
+    },
+    "qwen38-fn": {
+        "label": "Qwen3.8-Flash-Next", "alias": "qwen38-fn",
+        "match": ("flash-next", "qwen3.8-fn", "qwen38-fn"),
+        "kv": ["fp16", "int8", "nvfp4", "k8v4", "k8v5"], "kv_default": "fp16",
+        "drafter": ["dflash2", "mtp"],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "number", "resident_min": 20480,
+        "kv_bytes": {"nvfp4": 8192, "int8": 16384, "fp16": 32768, "k8v4": 6144, "k8v5": 7168},
+        "weights_ratio": 0.78,
+    },
+    "deepseek41": {
+        "label": "DeepSeek-V4.1-Flash", "alias": "deepseek",
+        "match": ("deepseek",),
+        "kv": ["fp8", "fp16"], "kv_default": "fp8",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp8": 920, "fp16": 3200},
+        "weights_ratio": 0.95,
+    },
+    "hy4": {
+        "label": "Hy4-flash", "alias": "hy4",
+        "match": ("hy4-flash", "hy4_flash", "hy-4-flash", "hy4"),
+        "kv": ["fp16", "fp8", "int8", "nvfp4", "f32"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp16": 14950, "fp8": 8806, "int8": 9421, "nvfp4": 5939, "f32": 29900},
+        "weights_ratio": 0.85,
+    },
+    "hy41": {
+        "label": "Hy4.1-flash", "alias": "hy41",
+        "match": ("hy4.1", "hy41", "hy-4.1"),
+        "kv": ["fp16", "int8", "fp8", "nvfp4"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp16": 14950, "fp8": 8806, "int8": 9421, "nvfp4": 5939},
+        "weights_ratio": 0.85,
+    },
+    "qwen38-27b": {
+        "label": "Qwen3.8-27B", "alias": "qwen38-27b",
+        "match": ("qwen3.8-27b", "qwen38-27b"),
+        "kv": ["fp16", "int8", "nvfp4", "k8v5"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8", "16", "32"], "spec_max": 16,
+        "resident": "number", "resident_min": 0,
+        "kv_bytes": {"fp16": 65536, "int8": 33792, "nvfp4": 18432, "k8v5": 29696},
+        "weights_ratio": 0.85,
+    },
+    "qwen36": {
+        "label": "Qwen3.6-35B-A3B", "alias": "qwen36",
+        "match": ("qwen3.6", "qwen36"),
+        "kv": ["fp16", "int8", "nvfp4", "k8v5"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp16": 21094, "int8": 10547, "nvfp4": 5273, "k8v5": 9318},
+        "weights_ratio": 0.85,
+    },
+    "gemma4": {
+        "label": "Gemma 4", "alias": "gemma4",
+        "match": ("gemma",),
+        "kv": ["fp16", "fp8", "nvfp4"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {},
+        "weights_ratio": 0.85,
+    },
+    "ernie55": {
+        "label": "ERNIE-5.5-Flash", "alias": "ernie",
+        "match": ("ernie",),
+        "kv": ["fp8", "fp16"], "kv_default": "fp8",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp8": 4608, "fp16": 8909},
+        "weights_ratio": 0.85,
+    },
+    "inkling2": {
+        "label": "Inkling 2 Mini", "alias": "inkling2",
+        "match": ("inkling",),
+        "kv": ["fp16", "int8", "fp8", "nvfp4"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8"], "spec_max": 8,
+        "resident": "none",
+        "kv_bytes": {"fp16": 32768, "int8": 18432, "fp8": 16384, "nvfp4": 10240},
+        "weights_ratio": 0.85,
+    },
+    "mistral5": {
+        "label": "Mistral 5 Nano", "alias": "mistral5",
+        "match": ("mistral",),
+        "kv": ["fp8", "int8"], "kv_default": "fp8",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4"], "spec_max": 4,
+        "resident": "host",
+        "kv_bytes": {"fp8": 6554, "int8": 6554},
+        "weights_ratio": 0.85,
+    },
+    "museglimmer": {
+        "label": "Muse Glimmer 1.5", "alias": "muse",
+        "match": ("muse-glimmer", "muse glimmer", "museglimmer", "glimmer"),
+        "kv": ["fp16", "int8", "fp8", "nvfp4"], "kv_default": "fp16",
+        "drafter": [],
+        "spec": ["0", "2", "3", "4", "5", "6", "8", "16"], "spec_max": 16,
+        "resident": "host-auto",
+        "kv_bytes": {"fp16": 19456, "int8": 10240, "fp8": 19456, "nvfp4": 6144},
+        "weights_ratio": 0.85,
+    },
+    "generic": {
+        "label": "通用（未识别模型）", "alias": "qwen4",
+        "match": (),
+        "kv": ["nvfp4", "int8", "fp16", "k8v4", "k8v5", "fp8", "f32"], "kv_default": "auto",
+        "drafter": ["dmtp", "dflash2", "mtp"],
+        "spec": ["0", "2", "3", "4", "5", "6", "8", "16", "32"], "spec_max": 32,
+        "resident": "number", "resident_min": 20480,
+        "kv_bytes": {"nvfp4": 8192, "int8": 16384, "fp16": 32768, "k8v4": 6144, "k8v5": 7168,
+                     "fp8": 16384, "f32": 65536},
+        "weights_ratio": 0.85,
+    },
+}
+
+# 匹配顺序：先长名/带版本号的族，避免 "hy41" 被 "hy4" 抢、Qwen3.8 被 Qwen4 抢
+_FAMILY_ORDER = ["museglimmer", "mistral5", "hy41", "hy4", "deepseek41",
+                 "qwen38-fn", "qwen38-27b", "qwen36", "qwen4", "gemma4", "ernie55", "inkling2"]
+
+# 参数 → (适用模型族集合, 说明)。未列出的参数视为所有模型通用（generic 永远放行）。
+_QWEN4EXP = {"qwen4", "qwen38-fn"}
+_ALL_MODELS = {"qwen4", "qwen38-fn", "deepseek41", "hy4", "hy41", "qwen38-27b",
+               "qwen36", "gemma4", "ernie55", "inkling2", "mistral5", "museglimmer"}
+PARAM_MODELS: dict[str, tuple[set[str], str]] = {
+    "terse": ({"qwen4"}, "仅 Qwen4"),
+    "late-edit-checkpoint": ({"mistral5", "museglimmer"}, "仅 Mistral 5 Nano / Muse Glimmer 1.5"),
+    "draft-vocab": ({"inkling2", "mistral5", "qwen4"},
+                    "仅 Inkling 2 Mini / Mistral 5 Nano / Qwen4"),
+    "draft-experts": ({"deepseek41", "ernie55"}, "仅 DeepSeek / ERNIE-5.5-Flash"),
+    "no-prompt-skip": ({"deepseek41"}, "仅 DeepSeek"),
+    "vram-elastic": ({"qwen38-fn"}, "仅 Qwen3.8-Flash-Next"),
+    "vram-segment-mib": ({"qwen38-fn"}, "仅 Qwen3.8-Flash-Next"),
+    "short-read": ({"qwen38-fn"}, "仅 Qwen3.8-Flash-Next"),
+    "relaxed-drafting": ({"qwen38-fn"}, "仅 Qwen3.8-Flash-Next"),
+    "mtp-max-t": ({"qwen38-fn"}, "仅 Qwen3.8-Flash-Next"),
+    "mtp-window": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "prefill": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "prefill-cpu-share": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "adapt-every": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "adapt-swaps": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "peer-adapt-swaps": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "adapt-decay": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "mmap-experts": ({"qwen4", "qwen38-fn", "mistral5"},
+                     "仅 Qwen4 / Qwen3.8-Flash-Next / Mistral 5 Nano"),
+    "shared-expert-arena": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "resident-cpu-experts": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "resident-experts": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "expert-profile-save": ({"qwen4", "qwen38-fn", "deepseek41"},
+                            "仅 Qwen4 / Qwen3.8-Flash-Next / DeepSeek-V4.1"),
+    "kv-disk": (_QWEN4EXP, "仅 Qwen4 / Qwen3.8-Flash-Next"),
+    "rope-scaling": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "rope-scale": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "rope-freq-base": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "rope-freq-scale": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "yarn-orig-ctx": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "yarn-ext-factor": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "yarn-attn-factor": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "yarn-beta-fast": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "yarn-beta-slow": ({"qwen38-fn", "qwen38-27b"}, "仅 Qwen3.8-Flash-Next / Qwen3.8-27B"),
+    "conversation-cache-prefault-mib": ({"qwen4", "mistral5"}, "仅 Qwen4 / Mistral 5 Nano"),
+    "ple-io": ({"qwen4", "deepseek41", "hy4", "hy41"},
+               "仅带 n-gram 表的模型：Qwen4 / DeepSeek / Hy4"),
+    "ple-row-cache": ({"qwen4", "deepseek41"}, "仅 Qwen4 / DeepSeek-V4.1"),
+    "ple-inflight": ({"qwen4"}, "仅 Qwen4"),
+    "route-tail-skip": ({"qwen4", "qwen38-fn", "deepseek41", "hy4", "hy41", "ernie55"},
+                        "仅 Qwen4 / Flash-Next / DeepSeek / Hy4 / ERNIE-5.5-Flash"),
+    "route-prior": ({"qwen4", "qwen38-fn", "deepseek41", "hy4", "hy41", "ernie55"},
+                    "仅 Qwen4 / Flash-Next / DeepSeek / Hy4 / ERNIE-5.5-Flash"),
+    "suffix-draft": (_ALL_MODELS - {"mistral5", "museglimmer"},
+                     "Mistral 5 Nano / Muse Glimmer 1.5 不支持（GLM 同样不支持）"),
+    "adapter": ({"qwen4", "qwen38-fn", "museglimmer", "mistral5", "deepseek41"},
+                "仅 Qwen4 / Qwen3.8-Flash-Next / Muse Glimmer 1.5 / Mistral 5 Nano / DeepSeek 4.1"),
+    "drafter": ({"qwen4", "qwen38-fn"},
+                "仅 Qwen4（dmtp/dflash2/mtp）与 Qwen3.8-Flash-Next（dflash2/mtp）；其它模型的草稿器由引擎按 pack 自动选"),
+}
+
+# 已知模型文件的加载权重 GiB（官方文档 / 本机实测日志）。未命中时按文件大小 × 族系数估算。
+MODEL_WEIGHTS = [
+    ("qwen4-35b-a3b-stq-4.000bpw", 23.5),       # 本机实测 cuda0 9.1 + ram 14.4
+    ("qwen4-35b-a3b-stq-3.000bpw", 20.0),
+    ("qwen4-35b-a3b-stq-2.750bpw", 13.2),       # 本机实测
+    ("qwen4-35b-a3b-stq-2.500bpw", 12.5),
+    ("qwen4-35b-a3b-stq-2.000bpw", 10.5),
+    ("qwen4-35b-a3b-abliterated-mxfp8", 58.0),
+    ("qwen4-35b-a3b-mxfp8", 58.0),
+    ("swift-qwen4-35b-a3b-mxfp8", 58.0),
+    ("qwen4-35b-a3b-abliterated-nvfp4", 32.0),
+    ("qwen4-35b-a3b-nvfp4", 32.0),
+    ("swift-qwen4-35b-a3b-nvfp4", 32.0),
+    ("deepseek-v4.1-flash-1214-ud-iq1_m", 242.0),
+    ("deepseek-v4.1-flash-1017-ud-iq1_m", 242.0),
+    ("qwen3.8-fn-nvfp4-dq6_k", 123.0),
+    ("qwen3.8-27b-quasar-nvfp4", 19.7),
+    ("qwen3.6-35b-a3b-nvfp4", 21.0),
+    ("hy4-flash-nvfp4", 148.0),
+    ("hy4.1-flash-nvfp4", 85.4),
+    ("hy4.1-flash-stq-4.000bpw", 78.2),
+    ("hy4.1-flash-stq-3.500bpw", 69.5),
+    ("hy4.1-flash-stq-3.000bpw", 60.9),
+    ("inkling-2-mini-nvfp4-mx8", 18.3),
+    ("ernie-5.5-flash-preview-mxfp4", 155.0),
+    ("gemma-4-26b-a4b-it-nvfp4-f8", 17.2),
+    ("gemma-4-31b-it-nvfp4-f8", 24.3),
+    ("gemma-4-12b-it-f8", 13.4),
+    ("mistral-5-nano-preview-mxfp4", 55.1),
+    ("muse-glimmer-1.5-30b-nvfp4", 18.0),
+]
+
+
+def family_key_of(model_name: str) -> str:
+    """模型文件名 → 模型族 key；认不出返回 generic。"""
+    name = str(model_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    if not name:
+        return "generic"
+    for key in _FAMILY_ORDER:
+        for pat in FAMILIES[key]["match"]:
+            if pat in name:
+                return key
+    return "generic"
+
+
+def family_of(prof) -> str:
+    """profile（或模型文件名）→ 模型族 key。"""
+    if isinstance(prof, dict):
+        return family_key_of(prof.get("model") or "")
+    return family_key_of(str(prof or ""))
+
+
+def family_info(family) -> dict:
+    """族信息；传 profile dict 也行。"""
+    key = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    return FAMILIES[key]
+
+
+def family_summary(family) -> str:
+    """一行族说明（参数页顶部显示）：模型族 + KV 可选 + 草稿器 / KV 常驻层规则。"""
+    key = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    info = FAMILIES[key]
+    parts = [f"当前模型族：{info['label']}", f"KV 可选 {' / '.join(info['kv'])}（默认 {info['kv_default']}）"]
+    if info.get("drafter"):
+        parts.append(f"草稿器可选 {' / '.join(info['drafter'])}")
+    else:
+        parts.append("草稿器由引擎自动选")
+    r = info.get("resident", "number")
+    if r == "none":
+        parts.append("不支持 KV 常驻层")
+    elif r == "host":
+        parts.append("KV 常驻层只接受 host")
+    elif r == "host-auto":
+        parts.append("KV 常驻层接受 host / auto")
+    elif r == "number" and info.get("resident_min"):
+        parts.append(f"KV 常驻层填 N≥{info['resident_min']} 或 auto")
+    return "　|　".join(parts)
+
+
+def param_applicable(key: str, family=None) -> tuple[bool, str]:
+    """该参数对当前模型族是否适用；返回 (适用, 说明)。generic（未识别模型）一律放行。"""
+    fam = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    if fam == "generic":
+        return True, ""
+    info = FAMILIES[fam]
+    if key == "kv-resident":
+        r = info.get("resident", "number")
+        if r == "none":
+            return False, f"{info['label']} 不支持 KV 常驻层（引擎未实现/会拒绝）"
+        if r == "host":
+            return True, f"{info['label']} 只接受 host"
+        if r == "host-auto":
+            return True, f"{info['label']} 接受 host 或 auto"
+        mn = info.get("resident_min") or 0
+        return True, (f"{info['label']} 填数字 N" + (f"（≥{mn}）" if mn else "") + " 或 auto")
+    if key == "kv":
+        return True, f"{info['label']} 可选：{' / '.join(info['kv'])}（官方默认 {info['kv_default']}）"
+    if key == "drafter":
+        ds = info.get("drafter") or []
+        if not ds:
+            return False, f"{info['label']} 的草稿器由引擎按 pack 自动选（不用手选）"
+        return True, f"{info['label']} 可选：{' / '.join(ds)}"
+    rule = PARAM_MODELS.get(key)
+    if rule:
+        allowed, note = rule
+        if fam in allowed:
+            return True, ""
+        return False, note
+    return True, ""
+
+
+def param_choices(p: dict, family=None) -> list[str]:
+    """参数的候选项（按模型族裁剪 kv / drafter / spec）。"""
+    key = p.get("key", "")
+    fam = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    info = FAMILIES[fam]
+    if key == "kv":
+        return ["auto"] + list(info["kv"])
+    if key == "drafter":
+        ds = list(info.get("drafter") or [])
+        return ["auto"] + ds if ds else ["auto"]
+    if key == "spec":
+        return ["auto"] + [s for s in info.get("spec", []) if s != "auto"]
+    return [str(x) for x in (p.get("choices") or [])]
+
+
+def normalize_value(p: dict, raw, family=None) -> str:
+    """配置值 → 界面显示值：空 → 默认；开关 on/off；族不支持的值回落到该族默认。"""
+    fam = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    info = FAMILIES[fam]
+    sval = str(raw if raw is not None else "").strip()
+    if sval == "":
+        sval = str(p.get("default", ""))
+    if p.get("kind") == "switch":
+        return "on" if sval.lower() in ("on", "1", "true", "yes") else "off"
+    choices = param_choices(p, fam)
+    if choices and sval not in choices:
+        key = p.get("key", "")
+        if key == "kv":
+            sval = info.get("kv_default") or "auto"
+        elif key in ("drafter", "spec"):
+            sval = "auto"
+        elif "auto" in choices:
+            sval = "auto"
+        else:
+            sval = choices[0]
+    return sval
+
+
+def placeholder_for(key: str, family=None) -> str:
+    """输入框占位提示（按模型族变化）。"""
+    fam = family if (isinstance(family, str) and family in FAMILIES) else family_of(family)
+    info = FAMILIES[fam]
+    if key == "kv-resident":
+        r = info.get("resident", "number")
+        if r == "host":
+            return "host（Mistral 5 Nano 只接受 host）"
+        if r == "host-auto":
+            return "host 或 auto（Muse Glimmer 两种都行）"
+        if r == "none":
+            return "不适用于该模型（留空）"
+        mn = info.get("resident_min")
+        return "auto（0 = 全在显存" + (f"；{info['label']} 最小 {mn}" if mn else "") + "）"
+    if key == "kv":
+        return f"auto（模型自带：{info.get('kv_default', 'auto')}）"
+    return PARAM_PLACEHOLDER.get(key) or "auto"
+
+
+def param_effective(p: dict, raw) -> bool:
+    """这个参数的值是否真的会改配置（空 / auto / 与官方默认一致的开关都算没设）。"""
+    s = "" if raw is None else str(raw).strip()
+    if s == "" or s.lower() == "auto":
+        return False
+    if p.get("kind") == "switch":
+        default_on = str(p.get("default", "off")).lower() in ("on", "true", "1", "yes")
+        return (s.lower() in ("on", "true", "1", "yes")) != default_on
+    return True
+
+
+def estimate_weights_gib(model_name: str, family=None, size_bytes: int = 0) -> float:
+    """加载权重的粗估（GiB）：已知模型查表 → 否则文件大小 × 族系数 → 再否则 13.2。"""
+    name = str(model_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    for pat, gib in MODEL_WEIGHTS:
+        if pat in name:
+            return float(gib)
+    info = family_info(family if family is not None else model_name)
+    if size_bytes > 0:
+        return round(size_bytes / (1024 ** 3) * float(info.get("weights_ratio", 0.85)), 1)
+    return WEIGHTS_GIB_DEFAULT
+
+
 # 模型下载页「仓库」下拉候选：只是快捷入口，仓库框本身可自由输入任何 HF 仓库。
 # 说明：GLM-5.3-Flash 官方没有发布 .basalt pack（需用 Unsloth GGUF 自行 convert），故不列。
 REPOS = [
@@ -498,9 +902,12 @@ REPOS = [
     ("社区微调 · Swift Qwen4", "ukisai/Swift-Qwen4-35B-A3B-Basalt"),
     ("官方 · Qwen3.8-Flash-Next", "jesdga/Qwen3.8-Flash-Next-Basalt"),
     ("官方 · DeepSeek-V4.1-Flash-1017", "jesdga/DeepSeek-V4.1-Flash-1017-Basalt"),
+    ("官方 · DeepSeek-V4.1-Flash-1214（0.12+）", "jesdga/DeepSeek-V4.1-Flash-1214-Basalt"),
     ("官方 · Qwen3.8-27B", "jesdga/Qwen3.8-27B-Basalt"),
     ("官方 · Qwen3.6-35B-A3B", "jesdga/Qwen3.6-35B-A3B-Basalt"),
     ("官方 · Hy4-flash", "jesdga/Hy4-flash-Basalt"),
+    ("官方 · Hy4.1-flash（0.12+）", "jesdga/Hy4.1-flash-Basalt"),
+    ("社区 STQ · Hy4.1-flash（0.12+）", "florian862-art/Hy4.1-flash-STQ-Basalt"),
     ("官方 · Inkling 2 Mini", "jesdga/Inkling-2-Mini-Basalt"),
     ("社区 · ERNIE-5.5-Flash（florian862-art）", "florian862-art/ERNIE-5.5-Flash-Preview-Basalt"),
     ("官方 · Gemma 4（12B / 26B-A4B / 31B）", "jesdga/Gemma-4-Basalt"),
@@ -540,12 +947,22 @@ MODEL_PRESETS = [
      "Qwen3.8-FN-NVFP4-DQ6_K.basalt"),
     ("DeepSeek-V4.1-Flash-1017 官方 UD-IQ1_M（~242 GiB）", "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
      "DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt"),
+    ("DeepSeek-V4.1-Flash-1214 官方 UD-IQ1_M（~242 GiB，0.12+）", "jesdga/DeepSeek-V4.1-Flash-1214-Basalt",
+     "DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt"),
     ("Qwen3.8-27B 官方 QUASAR-NVFP4（~19.7 GiB）", "jesdga/Qwen3.8-27B-Basalt",
      "Qwen3.8-27B-QUASAR-NVFP4.basalt"),
     ("Qwen3.6-35B-A3B 官方 NVFP4（~21 GiB）", "jesdga/Qwen3.6-35B-A3B-Basalt",
      "Qwen3.6-35B-A3B-NVFP4.basalt"),
     ("Hy4-flash 官方 NVFP4（~148 GiB）", "jesdga/Hy4-flash-Basalt",
      "Hy4-flash-NVFP4.basalt"),
+    ("Hy4.1-flash 官方 NVFP4（~85 GiB，96GB 卡，0.12+）", "jesdga/Hy4.1-flash-Basalt",
+     "Hy4.1-flash-NVFP4.basalt"),
+    ("Hy4.1-flash STQ-4.000bpw（社区 florian862-art，~78 GiB，0.12+）", "florian862-art/Hy4.1-flash-STQ-Basalt",
+     "Hy4.1-Flash-STQ-4.000bpw-exp.basalt"),
+    ("Hy4.1-flash STQ-3.500bpw（社区 florian862-art，~70 GiB，0.12+）", "florian862-art/Hy4.1-flash-STQ-Basalt",
+     "Hy4.1-Flash-STQ-3.500bpw-exp.basalt"),
+    ("Hy4.1-flash STQ-3.000bpw（社区 florian862-art，~61 GiB，0.12+）", "florian862-art/Hy4.1-flash-STQ-Basalt",
+     "Hy4.1-Flash-STQ-3.000bpw-exp.basalt"),
     ("Inkling 2 Mini 官方 NVFP4-MX8（~18.3 GiB）", "jesdga/Inkling-2-Mini-Basalt",
      "Inkling-2-Mini-NVFP4-MX8.basalt"),
     ("ERNIE-5.5-Flash Preview MXFP4（社区仓库 florian862-art，~155 GiB）", "florian862-art/ERNIE-5.5-Flash-Preview-Basalt",
@@ -650,22 +1067,27 @@ def load_jsonc(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- profile
-def blank_profile(name: str = "新模型") -> dict:
+def blank_profile(name: str = "新模型", family: str | None = None) -> dict:
+    """新配置：kv 默认 auto（不写，交给模型自带——各族默认不同）；别名用该族默认。"""
+    info = family_info(family or "generic")
     params = {}
     for p in PARAMS:
         params[p["key"]] = p.get("default", "")
+    params["kv"] = "auto"
     return {
         "name": name,
         "model": "",
-        "alias": "qwen4",
+        "alias": info.get("alias") or "qwen4",
         "params": params,
         "extra": {},          # 未被 PARAMS 覆盖的配置键原样保留
     }
 
 
-def official_profile(name: str = "官方默认") -> dict:
-    """全部回到官方默认：不指定 = 交给引擎（等价于只写 model/alias/port）。"""
-    prof = blank_profile(name)
+def official_profile(name: str = "官方默认", family: str | None = None) -> dict:
+    """全部回到官方默认：不指定 = 交给引擎（等价于只写 model/alias/port）。
+    kv 按模型族取默认（Qwen4 保留原来的 nvfp4 保守起点；DeepSeek/ERNIE/Mistral 用 fp8；其余 fp16）。"""
+    info = family_info(family or "generic")
+    prof = blank_profile(name, family)
     for p in PARAMS:
         if p["key"] in ("port", "host", "gpu", "max-running"):
             continue
@@ -673,7 +1095,7 @@ def official_profile(name: str = "官方默认") -> dict:
             p["default"] if p["kind"] == "switch" else "")
     # 保守起点：官方默认上下文 8192 太小，仍保留 131072 由用户自己确认
     prof["params"]["max-context"] = "131072"
-    prof["params"]["kv"] = "nvfp4"
+    prof["params"]["kv"] = info.get("kv_reset") or info.get("kv_default") or "auto"
     return prof
 
 
@@ -684,7 +1106,7 @@ def profile_from_config(cfg_path: Path, name: str) -> dict:
     models = cfg.get("models") or []
     entry = models[0] if models else {}
     prof["model"] = str(entry.get("model") or "")
-    prof["alias"] = str(entry.get("alias") or "qwen4")
+    prof["alias"] = str(entry.get("alias") or family_info(family_of(prof)).get("alias") or "qwen4")
     server = cfg.get("server") or {}
     known = set()
     for p in PARAMS:
@@ -711,6 +1133,8 @@ def profile_from_config(cfg_path: Path, name: str) -> dict:
 def _coerce(p: dict, raw):
     kind = p["kind"]
     s = str(raw).strip()
+    if p.get("key") == "kv-resident" and s.lower() == "host":
+        return "host"                 # Mistral 5 Nano / Muse Glimmer：host 是合法取值，不能被 int() 吞掉
     if kind == "int":
         return int(s)
     if kind == "float":
@@ -748,14 +1172,20 @@ def build_config(prof: dict, models_dir: Path | None = None) -> dict:
         if models_dir and not Path(model).is_absolute():
             model = str(Path(models_dir) / model)
         entry["model"] = model
-    entry["alias"] = str(prof.get("alias") or "qwen4").strip() or "qwen4"
+    entry["alias"] = (str(prof.get("alias") or "").strip()
+                      or family_info(family_of(prof)).get("alias") or "qwen4")
 
+    fam_key = family_of(prof)
     for p in PARAMS:
         key = p["key"]
         raw = params.get(key, "")
         s = "" if raw is None else str(raw).strip()
         if s == "" or key == "api-key" or p.get("where") == "cmdline":
             continue
+        # 按模型族裁剪：该模型不适用的参数不写进配置（kv / drafter / kv-resident / spec 由 validate 报错让用户改，不静默丢）
+        if fam_key != "generic" and key not in ("kv", "drafter", "kv-resident", "spec"):
+            if not param_applicable(key, fam_key)[0]:
+                continue
         dst = server if p["where"] == "server" else entry
         low = s.lower()
         if key == "kv-pool":
@@ -770,9 +1200,23 @@ def build_config(prof: dict, models_dir: Path | None = None) -> dict:
             elif re.fullmatch(r"\d+[kKmM]", s):
                 dst[key] = s
             continue
+        if key == "adapter":
+            if low in ("auto", "off", "关", "none"):
+                continue
+            if s[:1] in ("{", "["):
+                try:
+                    dst["adapter"] = json.loads(s)
+                except Exception:
+                    pass            # 非法 JSON 由 validate 报 error
+            else:
+                ap = Path(s)
+                if not ap.is_absolute() and models_dir:
+                    ap = Path(models_dir).parent / s
+                dst["adapter"] = str(ap)
+            continue
         if low == "auto":
-            if p.get("auto") == "literal":
-                dst[key] = "auto"
+            if p.get("auto") == "literal" or (key == "kv-resident" and fam_key == "museglimmer"):
+                dst[key] = "auto"       # Muse Glimmer 的 auto 有意义：能放多少放显存，溢出才走主机 NUMA VMM
             continue                    # auto 且引擎不接受 → 不写，交给默认
         try:
             v = _coerce(p, raw)
@@ -830,15 +1274,21 @@ def free_ram_gib() -> float:
     return 0.0
 
 
-def estimate_memory(prof: dict, card_gib: float = 12.0) -> dict:
-    """把权重、KV、视觉分开估：显存放得下的进显存，剩下的进内存。"""
+def estimate_memory(prof: dict, card_gib: float = 12.0, models_dir: Path | None = None) -> dict:
+    """把权重、KV、视觉分开估：显存放得下的进显存，剩下的进内存。
+    权重与每 token KV 字节都按模型族取（DeepSeek fp8 920 B/位置、Hy4 14.6 KB fp16……），只是粗估。"""
     params = prof.get("params", {})
+    fam = family_of(prof)
+    info = FAMILIES.get(fam, FAMILIES["generic"])
     try:
         ctx = int(str(params.get("max-context") or 131072))
     except ValueError:
         ctx = 131072
-    kv_type = str(params.get("kv") or "nvfp4").strip()
-    per = KV_BYTES_PER_TOKEN.get(kv_type, 8192)
+    kv_type = str(params.get("kv") or "").strip().lower()
+    if kv_type in ("", "auto"):
+        kv_type = str(info.get("kv_default") or "fp16").lower()
+    kv_table = info.get("kv_bytes") or {}
+    per = kv_table.get(kv_type) or KV_BYTES_PER_TOKEN.get(kv_type, 8192)
     kv_gib = ctx * per / (1024 ** 3)
     try:
         slots = max(1, int(str(params.get("max-running") or 1)))
@@ -853,10 +1303,15 @@ def estimate_memory(prof: dict, card_gib: float = 12.0) -> dict:
         kv_gib = max(kv_gib, n * per / (1024 ** 3))
     vision = str(params.get("vision") or "off").strip().lower()
     vision_gib = 0.0 if vision in ("", "off") else 0.6
-    weights = WEIGHTS_GIB_DEFAULT
+    model_file = model_path(prof, models_dir)
+    try:
+        size = model_file.stat().st_size if model_file.is_file() else 0
+    except OSError:
+        size = 0
+    weights = estimate_weights_gib(prof.get("model", ""), fam, size)
     raw_reserve = str(params.get("vram-reserve-mib") or "").strip().lower()
     if raw_reserve in ("", "auto"):
-        reserve = 0.7                                  # Qwen4 自带约 700 MiB
+        reserve = 0.7                                  # 模型自带约 700 MiB
     else:
         try:
             reserve = int(raw_reserve) / 1024
@@ -871,6 +1326,7 @@ def estimate_memory(prof: dict, card_gib: float = 12.0) -> dict:
         "ram": ram_weights,
         "total": weights + kv_gib + vision_gib,
         "card": card_gib, "ctx": ctx, "slots": slots,
+        "family": fam, "kv_type": kv_type,
     }
 
 
@@ -912,32 +1368,77 @@ def validate(prof: dict, settings: dict, card_gib: float = 12.0) -> list[tuple[s
             out.append(("warn", f"CUDA 目录里没找到 cuBLAS 13（cublas64_13.dll / cublasLt64_13.dll）：{cuda_dir}；"
                                 f"0.8.0 的 serve 不再需要 cudart，但缺 cuBLAS 会在首次计算时失败（到「部署环境」页安装 CUDA 13 运行时）"))
 
-    kv = str(params.get("kv") or "").strip()
+    fam = family_of(prof)
+    info = FAMILIES.get(fam, FAMILIES["generic"])
+    fam_label = info["label"]
+
+    kv_raw = str(params.get("kv") or "").strip()
+    kv = kv_raw.lower()
+    kv_eff = kv if kv not in ("", "auto") else str(info.get("kv_default") or "").lower()
     kv_res_raw = str(params.get("kv-resident") or "").strip()
-    if kv == "q4_0":
-        out.append(("error", "0.8.0 已移除 Qwen4 的 kv=q4_0；请改用 nvfp4 / int8 / fp16 / k8v4 / k8v5"))
-    if kv == "k8v4" and kv_res_raw.lower() not in ("", "0", "auto"):
+    kv_res = kv_res_raw.lower()
+
+    # KV 量化：每个模型只接受自己的取值（0.12.0 schema：A model refuses another model's values）
+    if kv_raw == "q4_0":
+        out.append(("error", "0.8.0 已移除 Qwen4 的 kv=q4_0；请改用该模型支持的 KV 量化（Qwen4：nvfp4 / int8 / fp16 / k8v4 / k8v5）"))
+    elif kv not in ("", "auto") and fam != "generic" and kv not in [x.lower() for x in info["kv"]]:
+        out.append(("error", f"{fam_label} 的「KV 量化」不接受 {kv_raw}（可选：{' / '.join(info['kv'])}）；引擎会拒绝启动"))
+    if kv == "k8v4" and kv_res not in ("", "0", "auto"):
         out.append(("error", "官方限制：k8v4 不能与「KV 常驻层」同时使用；请清空 KV 常驻层或换 KV 量化（k8v5 可流式，但每格固定单卡）"))
-    if kv_res_raw and kv_res_raw.lower() not in ("0", "auto"):
-        try:
-            rv = int(kv_res_raw)
-            if rv < 20480:
-                out.append(("warn", "官方要求 Qwen4 的 KV 常驻层最小 20480；实测填更小引擎会静默钳到 20480（等价于填 20480）"))
-        except ValueError:
-            out.append(("error", "KV 常驻层必须是整数（cells），或 auto"))
+    if fam == "qwen38-27b" and kv == "nvfp4" and kv_res not in ("", "0", "auto"):
+        out.append(("error", "官方限制：Qwen3.8-27B 的 kv=nvfp4 不能与「KV 常驻层」同时使用"))
+
+    # KV 常驻层：各族规则不同 —— 数字 N / 只接受 host / host 或 auto / 不支持
+    res_rule = info.get("resident", "number")
+    if kv_res not in ("", "0", "auto"):
+        if res_rule == "none" and fam != "generic":
+            out.append(("error", f"{fam_label} 不支持「KV 常驻层」（kv-resident）；请留空或 auto"))
+        elif res_rule == "host":
+            if kv_res != "host":
+                out.append(("error", "Mistral 5 Nano 的 KV 常驻层只接受 host（数字 N 与 auto 都会被拒绝）"))
+        elif res_rule == "host-auto":
+            if kv_res != "host":
+                out.append(("error", "Muse Glimmer 1.5 的 KV 常驻层只接受 host 或 auto（数字 N 会被拒绝）"))
+        else:
+            try:
+                rv = int(kv_res_raw)
+            except ValueError:
+                extra = "" if fam == "generic" else f"（{fam_label} 不支持 host）"
+                out.append(("error", "KV 常驻层必须是整数（cells）或 auto" + extra
+                            + "；0.12.0 的 host 仅 Mistral 5 Nano / Muse Glimmer 1.5 支持"))
+            else:
+                mn = int(info.get("resident_min") or 0)
+                if mn and rv < mn:
+                    out.append(("warn", f"官方要求 {fam_label} 的 KV 常驻层最小 {mn}；实测填更小引擎会静默钳到 {mn}（等价于填 {mn}）"))
 
     kv_disk = str(params.get("kv-disk") or "").strip()
     if kv_disk and kv_disk.lower() != "auto":
-        if kv != "int8":
-            out.append(("warn", f"0.11.0：KV 落盘要求「KV 量化」= int8（当前 {kv or '未设'}），否则引擎会拒绝启动"))
+        if fam not in ("qwen4", "qwen38-fn", "generic"):
+            out.append(("warn", f"0.12.0：KV 落盘仅 Qwen4 / Qwen3.8-Flash-Next 支持，当前 {fam_label} 可能忽略或拒绝"))
+        if kv_eff and kv_eff not in ("int8", "fp16"):
+            out.append(("warn", f"0.12.0：KV 落盘要求「KV 量化」= int8 或 fp16（当前 {kv_raw or 'auto'}），否则引擎会拒绝启动"))
         if not (kv_res_raw.isdigit() and int(kv_res_raw) >= 20480):
-            out.append(("warn", "0.11.0：KV 落盘要求「KV 常驻层」明确填 ≥20480 的数字（不能 auto/0），否则引擎会拒绝启动"))
+            out.append(("warn", "0.12.0：KV 落盘要求「KV 常驻层」明确填 ≥20480 的数字（不能 auto/0），否则引擎会拒绝启动"))
         try:
             slots = int(str(params.get("max-running") or 1))
         except ValueError:
             slots = 1
         if slots > 1:
-            out.append(("warn", "0.11.0：KV 落盘只支持单个活动对话，建议把「并发槽位」设为 1"))
+            out.append(("warn", "0.12.0：KV 落盘只支持单个活动对话，建议把「并发槽位」设为 1"))
+
+    ad_raw = str(params.get("adapter") or "").strip()
+    if ad_raw and ad_raw.lower() not in ("auto", "off", "关", "none"):
+        if ad_raw[:1] in ("{", "["):
+            try:
+                json.loads(ad_raw)
+            except Exception:
+                out.append(("error", "适配器（adapter）JSON 解析失败，请检查引号/逗号格式"))
+        else:
+            ap = Path(ad_raw)
+            if not ap.is_absolute() and models_dir:
+                ap = Path(str(models_dir)).parent / ad_raw
+            if not ap.exists():
+                out.append(("error", f"适配器文件/目录不存在：{ap}（0.12.0 的 LoRA / 控制向量文件）"))
 
     gpu = str(params.get("gpu") or "0").strip()
     mode = str(params.get("gpu-mode") or "").strip()
@@ -947,20 +1448,53 @@ def validate(prof: dict, settings: dict, card_gib: float = 12.0) -> list[tuple[s
     if mode not in ("", "auto") and not multi:
         out.append(("warn", "单卡时填了多卡模式，引擎会报错（多卡模式只允许配多卡）"))
     if mode == "tensor":
-        out.append(("warn", "0.11.0：gpu-mode=tensor 仅支持 Qwen4-35B-A3B / Mistral 5 Nano 的两张卡；其它模型仍会拒绝，请用 peer / split / pool"))
+        out.append(("warn", f"0.12.0：gpu-mode=tensor 仅 Qwen4-35B-A3B / Mistral 5 Nano 的 2 张卡支持；"
+                            f"当前 {fam_label} 可能被拒绝，请用 peer / split / pool"))
 
     dr = str(params.get("drafter") or "").strip()
-    if dr in ("dflash2", "dmtp") and mode == "split":
-        out.append(("warn", "官方限制：dflash2/dmtp 不能用于分层多卡（split），请把「草稿器」改成 mtp 或 auto"))
+    drl = dr.lower()
+    dr_allowed = [x.lower() for x in (info.get("drafter") or [])] if fam != "generic" else ["dmtp", "dflash2", "mtp"]
+    if drl not in ("", "auto"):
+        if fam != "generic" and drl not in dr_allowed:
+            if dr_allowed:
+                out.append(("error", f"{fam_label} 的草稿器不接受 {dr}（可选：{' / '.join(info['drafter'])}）；请改回 auto 或换用可选值"))
+            else:
+                out.append(("error", f"{fam_label} 没有「草稿器」选项（引擎按 pack 自动选），请改回 auto"))
+        if drl in ("dflash2", "dmtp") and mode == "split":
+            out.append(("warn", "官方限制：dflash2/dmtp 不能用于分层多卡（split），请把「草稿器」改成 mtp 或 auto"))
 
     spec_raw = str(params.get("spec") or "").strip()
     if spec_raw and spec_raw.lower() != "auto":
         try:
             spec = int(spec_raw)
-            if spec > 8:
-                out.append(("warn", "官方 Qwen4 默认投机窗口为 8；再大未必更快，草稿接受率可能下降，建议先用 auto/8"))
+            sp_max = int(info.get("spec_max") or 8)
+            if fam == "generic":
+                if spec > 8:
+                    out.append(("warn", "官方 Qwen4 默认投机窗口为 8；再大未必更快，草稿接受率可能下降，建议先用 auto/8"))
+            elif spec > sp_max:
+                hint = {"qwen38-27b": "（配 UBTree 草稿器才到 32）", "mistral5": "（Mistral 5 Nano 默认 4）",
+                        "museglimmer": "（Muse Glimmer 默认 16）"}.get(fam, "")
+                out.append(("warn", f"官方 {fam_label} 的投机窗口上限约 {sp_max}{hint}；再大未必更快、草稿接受率可能下降，建议先用 auto/{sp_max}"))
         except ValueError:
             out.append(("error", "投机窗口必须是整数（或 auto）"))
+
+    # 按模型限定的参数（PARAM_MODELS）：设了非默认值但当前模型族不适用 → 明确提示
+    for p in PARAMS:
+        key = p["key"]
+        if key == "drafter":                 # 上面已单独校验
+            continue
+        rule = PARAM_MODELS.get(key)
+        if not rule:
+            continue
+        allowed, note = rule
+        if fam == "generic" or fam in allowed:
+            continue
+        if not param_effective(p, params.get(key, "")):
+            continue
+        if fam == "deepseek41" and key.startswith(("rope-", "yarn-")):
+            out.append(("error", f"DeepSeek-V4.1-Flash 明确拒绝 {key}（官方：Refused flags: --rope-*, --yarn-*），请清空该参数"))
+        else:
+            out.append(("warn", f"「{p['label']}（{key}）」{note}；当前模型是 {fam_label}，建议清空（留 auto）"))
 
     # 0.8.0：kv-pool 是下限（on/true/full/数字 token），off/false 已移除
     kv_pool = str(params.get("kv-pool") or "on").strip()
@@ -1003,7 +1537,7 @@ def validate(prof: dict, settings: dict, card_gib: float = 12.0) -> list[tuple[s
     if host == "0.0.0.0" and not api_key_of(prof):
         out.append(("warn", "对外监听（0.0.0.0）却没设 API Key，同一网络内任何人都能调用"))
 
-    est = estimate_memory(prof, card_gib)
+    est = estimate_memory(prof, card_gib, Path(models_dir) if models_dir else None)
     if est["vram"] > card_gib - 0.3:
         out.append(("warn", f"显存估算 {est['vram']:.1f} / {card_gib:.1f} GiB，几乎没余量"
                             f"（权重 {est['vram'] - est['kv'] - est['vision']:.1f} + KV {est['kv']:.1f}"
